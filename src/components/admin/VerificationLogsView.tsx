@@ -24,7 +24,12 @@ import {
   PauseCircle,
   PlayCircle,
   Pause,
-  Play
+  Play,
+  CreditCard,
+  TrainTrack,
+  Ticket,
+  Printer,
+  FileText
 } from 'lucide-react';
 import { VerificationLog } from '../../types';
 import {
@@ -128,6 +133,14 @@ export const VerificationLogsView: React.FC<VerificationLogsViewProps> = ({
     }
   });
 
+  const [tripFilter, setTripFilter] = useState<string>(() => {
+    try {
+      return sessionStorage.getItem('sar_logs_trip_filter') || 'ALL';
+    } catch {
+      return 'ALL';
+    }
+  });
+
   const [isMigrating, setIsMigrating] = useState(false);
   const [migrationStatus, setMigrationStatus] = useState<{
     type: 'idle' | 'success' | 'error';
@@ -166,6 +179,13 @@ export const VerificationLogsView: React.FC<VerificationLogsViewProps> = ({
     } catch {}
   };
 
+  const handleSetTripFilter = (val: string) => {
+    setTripFilter(val);
+    try {
+      sessionStorage.setItem('sar_logs_trip_filter', val);
+    } catch {}
+  };
+
   // Quick stats computed against activeDisplayLogs
   const todayCount = useMemo(() => {
     return activeDisplayLogs.filter((l) => isMatchingFilterDate(l.checkedAt, todayStr)).length;
@@ -175,7 +195,24 @@ export const VerificationLogsView: React.FC<VerificationLogsViewProps> = ({
     return activeDisplayLogs.filter((l) => isMatchingFilterDate(l.checkedAt, yesterdayStr)).length;
   }, [activeDisplayLogs, yesterdayStr]);
 
-  // Robust timezone-aware, device-aware, and keyword search
+  // Unique trip numbers with confirmed passenger counts
+  const tripStats = useMemo(() => {
+    const map = new Map<string, { tripNumber: string; count: number }>();
+    activeDisplayLogs.forEach((l) => {
+      const trip = l.tripNumber?.trim();
+      if (!trip) return;
+      const key = trip.toUpperCase();
+      const existing = map.get(key);
+      if (existing) {
+        existing.count += 1;
+      } else {
+        map.set(key, { tripNumber: trip, count: 1 });
+      }
+    });
+    return Array.from(map.values()).sort((a, b) => b.count - a.count);
+  }, [activeDisplayLogs]);
+
+  // Robust timezone-aware, device-aware, trip-aware, and keyword search
   const filteredLogs = useMemo(() => {
     return activeDisplayLogs.filter((log) => {
       const q = searchTerm.trim().toLowerCase();
@@ -187,6 +224,8 @@ export const VerificationLogsView: React.FC<VerificationLogsViewProps> = ({
 
       const matchesSearch = !q ||
         (log.employeeNumber && log.employeeNumber.toLowerCase().includes(q)) ||
+        (log.nationalId && log.nationalId.toLowerCase().includes(q)) ||
+        (log.tripNumber && log.tripNumber.toLowerCase().includes(q)) ||
         (log.employeeName && log.employeeName.toLowerCase().includes(q)) ||
         effectiveBrowser.toLowerCase().includes(q) ||
         effectiveOS.toLowerCase().includes(q) ||
@@ -195,10 +234,14 @@ export const VerificationLogsView: React.FC<VerificationLogsViewProps> = ({
       const matchesResult = resultFilter === 'ALL' || log.result === resultFilter;
       const matchesDevice = deviceFilter === 'ALL' || effectiveDevType === deviceFilter;
       const matchesDate = !dateFilter || isMatchingFilterDate(log.checkedAt, dateFilter);
+      const matchesTrip =
+        tripFilter === 'ALL' ||
+        (tripFilter === 'CONFIRMED_ONLY' && Boolean(log.nationalId && log.tripNumber)) ||
+        (log.tripNumber && log.tripNumber.trim().toUpperCase() === tripFilter.toUpperCase());
 
-      return matchesSearch && matchesResult && matchesDevice && matchesDate;
+      return matchesSearch && matchesResult && matchesDevice && matchesDate && matchesTrip;
     });
-  }, [activeDisplayLogs, searchTerm, resultFilter, deviceFilter, dateFilter]);
+  }, [activeDisplayLogs, searchTerm, resultFilter, deviceFilter, dateFilter, tripFilter]);
 
   const handleManualMigration = async () => {
     setIsMigrating(true);
@@ -232,32 +275,70 @@ export const VerificationLogsView: React.FC<VerificationLogsViewProps> = ({
     handleSetResultFilter('ALL');
     handleSetDeviceFilter('ALL');
     handleSetDateFilter('');
+    handleSetTripFilter('ALL');
   };
 
-  const isFilterActive = searchTerm !== '' || resultFilter !== 'ALL' || deviceFilter !== 'ALL' || dateFilter !== '';
+  const isFilterActive =
+    searchTerm !== '' ||
+    resultFilter !== 'ALL' ||
+    deviceFilter !== 'ALL' ||
+    dateFilter !== '' ||
+    tripFilter !== 'ALL';
 
-  const handleExport = () => {
-    const exportData = filteredLogs.map((l) => {
+  const buildExportRows = () =>
+    filteredLogs.map((l) => {
       const dev = parseUserAgentString(l.userAgent);
       return {
-        'الرقم الوظيفي': l.employeeNumber,
+        'الرقم الوظيفي': String(l.employeeNumber || ''),
         'اسم الموظف': l.employeeName || 'غير محدد',
+        'رقم بطاقة الأحوال (الهوية)': l.nationalId ? String(l.nationalId) : '-',
+        'رقم الرحلة': l.tripNumber || '-',
+        'حالة تأكيد الصعود': l.boardingConfirmed ? 'تم التأكيد' : l.result === 'AUTHORIZED' ? 'مصرح بدون تأكيد رحلة' : 'غير مصرح',
         'جهة ومسار السفر': l.allowedRoute || 'كافة الخطوط',
         'النتيجة': l.result === 'AUTHORIZED' ? 'مصرح له الصعود بأمر إركاب' : 'ليس لديه أمر إركاب موظف',
         'تاريخ ووقت التحقق': formatArabicDateTimeWithSeconds(l.checkedAt),
+        'وقت تأكيد الهوية والرحلة': l.boardingConfirmedAt ? formatArabicDateTimeWithSeconds(l.boardingConfirmedAt) : '-',
         'القائمة المستخدمة': l.listTitle,
         'نوع الجهاز': l.deviceType === 'mobile' ? 'هاتف ذكي' : l.deviceType === 'tablet' ? 'جهاز لوحي' : dev.deviceLabelAr,
         'نظام التشغيل': l.osName || dev.osName,
         'المتصفح': l.browserName || dev.browserName,
-        'ملخص بيئة التشغيل': l.deviceLabel || dev.summaryLabelAr,
-        'معرف المتصفح / الجهاز الكامل': l.userAgent || 'مجهول',
       };
     });
 
+  const handleExport = () => {
+    const exportData = buildExportRows();
     const worksheet = XLSX.utils.json_to_sheet(exportData);
+    // Keep Employee Number (col 0) and National ID (col 2) as text strings to preserve leading zeros
+    if (worksheet['!ref']) {
+      const range = XLSX.utils.decode_range(worksheet['!ref']);
+      for (let R = range.s.r + 1; R <= range.e.r; ++R) {
+        [0, 2, 3].forEach((C) => {
+          const ref = XLSX.utils.encode_cell({ r: R, c: C });
+          if (worksheet[ref]) worksheet[ref].t = 's';
+        });
+      }
+    }
     const workbook = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(workbook, worksheet, 'سجل_التحقق');
     XLSX.writeFile(workbook, `سجل_عمليات_التحقق_${dateFilter || 'شامل'}_${new Date().toISOString().slice(0, 10)}.xlsx`);
+  };
+
+  const handleExportCsv = () => {
+    const rows = buildExportRows();
+    if (rows.length === 0) return;
+    const headers = Object.keys(rows[0]);
+    const escapeCsv = (val: any) => `"${String(val ?? '').replace(/"/g, '""')}"`;
+    const csvLines = [
+      headers.map(escapeCsv).join(','),
+      ...rows.map((r) => headers.map((h) => escapeCsv((r as any)[h])).join(',')),
+    ];
+    const blob = new Blob(['\uFEFF' + csvLines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `سجل_عمليات_التحقق_${dateFilter || 'شامل'}_${new Date().toISOString().slice(0, 10)}.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
   };
 
   return (
@@ -343,10 +424,28 @@ export const VerificationLogsView: React.FC<VerificationLogsViewProps> = ({
 
           <button
             onClick={handleExport}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#002B49] hover:bg-[#001B2E] text-white text-xs font-bold transition-all shadow-xs cursor-pointer border border-[#002B49]"
+            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-[#002B49] hover:bg-[#001B2E] text-white text-xs font-bold transition-all shadow-xs cursor-pointer border border-[#002B49]"
           >
             <Download className="w-4 h-4 text-[#D0A85C]" />
-            <span>تصدير Excel</span>
+            <span>Excel</span>
+          </button>
+
+          <button
+            onClick={handleExportCsv}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-slate-50 text-[#002B49] text-xs font-bold transition-all shadow-2xs cursor-pointer border border-slate-300"
+            title="تصدير ملف CSV"
+          >
+            <FileText className="w-3.5 h-3.5 text-[#008269]" />
+            <span>CSV</span>
+          </button>
+
+          <button
+            onClick={() => window.print()}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-slate-50 text-[#002B49] text-xs font-bold transition-all shadow-2xs cursor-pointer border border-slate-300 print:hidden"
+            title="طباعة الجدول"
+          >
+            <Printer className="w-3.5 h-3.5 text-slate-600" />
+            <span>طباعة</span>
           </button>
         </div>
       </div>
@@ -514,17 +613,34 @@ export const VerificationLogsView: React.FC<VerificationLogsViewProps> = ({
       </div>
 
       {/* Filters Bar */}
-      <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-2xs grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-        {/* Search */}
-        <div className="relative">
+      <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-2xs grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+        {/* Search by Employee Number, National ID, Trip Number, or Name */}
+        <div className="relative lg:col-span-1">
           <input
             type="text"
             value={searchTerm}
             onChange={(e) => handleSetSearchTerm(e.target.value)}
-            placeholder="البحث بالرقم، الاسم، المتصفح، أو نوع الجهاز..."
+            placeholder="رقم وظيفي، هوية، رحلة، أو اسم..."
             className="w-full h-10 px-3 pr-9 text-xs bg-[#F4F7F9] border border-slate-300 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#008269]/20 focus:border-[#008269]"
           />
           <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
+        </div>
+
+        {/* Trip Number Filter */}
+        <div>
+          <select
+            value={tripFilter}
+            onChange={(e) => handleSetTripFilter(e.target.value)}
+            className="w-full h-10 px-3 text-xs bg-[#F4F7F9] border border-slate-300 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#008269]/20 focus:border-[#008269] font-medium text-slate-700 cursor-pointer"
+          >
+            <option value="ALL">جميع الرحلات والسجلات</option>
+            <option value="CONFIRMED_ONLY">المؤكدون ببيانات هوية ورحلة فقط</option>
+            {tripStats.map((t) => (
+              <option key={t.tripNumber} value={t.tripNumber}>
+                رحلة {t.tripNumber} ({t.count} {t.count === 1 ? 'راكب' : 'ركاب'})
+              </option>
+            ))}
+          </select>
         </div>
 
         {/* Result Filter */}
@@ -548,9 +664,9 @@ export const VerificationLogsView: React.FC<VerificationLogsViewProps> = ({
             className="w-full h-10 px-3 text-xs bg-[#F4F7F9] border border-slate-300 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#008269]/20 focus:border-[#008269] font-medium text-slate-700 cursor-pointer"
           >
             <option value="ALL">كافة أنواع الأجهزة والمتصفحات</option>
-            <option value="mobile">📱 الهواتف الذكية (Mobile)</option>
-            <option value="desktop">💻 أجهزة الكمبيوتر (Desktop)</option>
-            <option value="tablet">📟 الأجهزة اللوحية (Tablet)</option>
+            <option value="mobile">الهواتف الذكية (Mobile)</option>
+            <option value="desktop">أجهزة الكمبيوتر (Desktop)</option>
+            <option value="tablet">الأجهزة اللوحية (Tablet)</option>
           </select>
         </div>
 
@@ -595,6 +711,8 @@ export const VerificationLogsView: React.FC<VerificationLogsViewProps> = ({
               <tr className="bg-[#F4F7F9] border-b border-slate-200 text-slate-600 font-bold">
                 <th className="py-3.5 px-4">الرقم الوظيفي</th>
                 <th className="py-3.5 px-4">اسم الموظف</th>
+                <th className="py-3.5 px-4">رقم بطاقة الأحوال</th>
+                <th className="py-3.5 px-4">رقم الرحلة</th>
                 <th className="py-3.5 px-4">جهة ومسار السفر</th>
                 <th className="py-3.5 px-4">نتيجة التحقق</th>
                 <th className="py-3.5 px-4">تاريخ ووقت التحقق</th>
@@ -605,14 +723,14 @@ export const VerificationLogsView: React.FC<VerificationLogsViewProps> = ({
             <tbody className="divide-y divide-slate-100">
               {filteredLogs.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="py-12 text-center text-slate-400">
+                  <td colSpan={9} className="py-12 text-center text-slate-400">
                     <div className="flex flex-col items-center justify-center gap-2">
                       <Clock className="w-8 h-8 text-slate-300" />
                       <p className="font-bold text-slate-600 text-sm">لا توجد سجلات تطابق عوامل التصفية المحددة</p>
                       <p className="text-xs text-slate-400">
                         {dateFilter === todayStr
                           ? 'لم يتم تسجيل أي عمليات استعلام في تاريخ اليوم حتى الآن.'
-                          : 'جرّب تغيير التاريخ أو اختيار "كافة التواريخ".'}
+                          : 'جرّب تغيير الفلاتر أو مسح البحث لعرض جميع السجلات.'}
                       </p>
                       {isFilterActive && (
                         <button
@@ -644,6 +762,28 @@ export const VerificationLogsView: React.FC<VerificationLogsViewProps> = ({
                           log.employeeName
                         ) : (
                           <span className="text-slate-400 font-normal italic">-</span>
+                        )}
+                      </td>
+
+                      <td className="py-3.5 px-4 font-mono font-bold text-[#002B49] dir-ltr text-right whitespace-nowrap">
+                        {log.nationalId ? (
+                          <span className="inline-flex items-center gap-1.5 bg-slate-100 text-[#002B49] px-2.5 py-1 rounded-lg border border-slate-200 text-xs">
+                            <CreditCard className="w-3 h-3 text-[#008269] shrink-0" />
+                            <span>{log.nationalId}</span>
+                          </span>
+                        ) : (
+                          <span className="text-slate-400 font-normal font-sans italic">-</span>
+                        )}
+                      </td>
+
+                      <td className="py-3.5 px-4 font-mono font-bold whitespace-nowrap">
+                        {log.tripNumber ? (
+                          <span className="inline-flex items-center gap-1.5 bg-[#E8F8F4] text-[#005443] px-2.5 py-1 rounded-lg border border-[#8EDECB] text-xs dir-ltr">
+                            <Ticket className="w-3 h-3 text-[#008269] shrink-0" />
+                            <span>{log.tripNumber}</span>
+                          </span>
+                        ) : (
+                          <span className="text-slate-400 font-normal font-sans italic">-</span>
                         )}
                       </td>
 

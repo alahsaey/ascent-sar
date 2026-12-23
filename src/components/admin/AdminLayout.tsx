@@ -12,12 +12,14 @@ import {
   FileUp,
   ExternalLink,
   ChevronDown,
-  TrainTrack
+  TrainTrack,
+  BarChart3
 } from 'lucide-react';
 import { AdminUser, EmployeeList, VerificationLog, AuditLog } from '../../types';
 import { AdminDashboard } from './AdminDashboard';
 import { ListsManagement } from './ListsManagement';
 import { VerificationLogsView } from './VerificationLogsView';
+import { ReportsView } from './ReportsView';
 import { AuditLogsView } from './AuditLogsView';
 import { AdminUsersView } from './AdminUsersView';
 import { SarLogo } from '../SarLogo';
@@ -43,7 +45,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
   onLogout,
   onGoToPublicPortal,
 }) => {
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'lists' | 'logs' | 'audit' | 'admins'>('dashboard');
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'lists' | 'logs' | 'reports' | 'audit' | 'admins'>('dashboard');
   const [isUploadModalOpen, setIsUploadModalOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const isInitialMount = useRef(true);
@@ -57,6 +59,9 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
     totalVerifications: number;
     authorizedCount: number;
     notAuthorizedCount: number;
+    confirmedBoardingCount?: number;
+    uniqueTripsCount?: number;
+    tripSummary?: { tripNumber: string; count: number; latestAt: string }[];
     recentLogs: VerificationLog[];
   }>({
     activeList: null,
@@ -66,6 +71,9 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
     totalVerifications: 0,
     authorizedCount: 0,
     notAuthorizedCount: 0,
+    confirmedBoardingCount: 0,
+    uniqueTripsCount: 0,
+    tripSummary: [],
     recentLogs: [],
   });
 
@@ -151,7 +159,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
   return (
     <div className="min-h-screen flex flex-col bg-[#F4F7F9] text-[#002B49]">
       {/* Top Bar Header - SAR Deep Navy with Emerald Accent */}
-      <header className="bg-[#002B49] text-white border-b-4 border-[#008269] sticky top-0 z-30 shadow-md">
+      <header className="bg-[#002B49] text-white border-b-4 border-[#008269] sticky top-0 z-30 shadow-md print:hidden">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 sm:h-18 flex items-center justify-between">
           <div className="flex items-center gap-3 sm:gap-4">
             {/* Official SAR Logo */}
@@ -242,6 +250,19 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
             </button>
 
             <button
+              id="tab-btn-reports"
+              onClick={() => setActiveTab('reports')}
+              className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold transition-all whitespace-nowrap cursor-pointer ${
+                activeTab === 'reports'
+                  ? 'bg-[#008269] text-white shadow-xs'
+                  : 'text-slate-300 hover:bg-white/10 hover:text-white'
+              }`}
+            >
+              <BarChart3 className="w-4 h-4" />
+              <span>التقارير والرحلات ({stats.confirmedBoardingCount || 0})</span>
+            </button>
+
+            <button
               id="tab-btn-audit"
               onClick={() => setActiveTab('audit')}
               className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold transition-all whitespace-nowrap cursor-pointer ${
@@ -291,6 +312,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
             {activeTab === 'dashboard' && (
               <AdminDashboard
                 stats={stats}
+                allLogs={logs}
                 onOpenUpload={() => setIsUploadModalOpen(true)}
                 onNavigateTab={(t: any) => setActiveTab(t)}
               />
@@ -307,6 +329,13 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
 
             {activeTab === 'logs' && (
               <VerificationLogsView
+                logs={logs}
+                onRefresh={() => loadAllData(true)}
+              />
+            )}
+
+            {activeTab === 'reports' && (
+              <ReportsView
                 logs={logs}
                 onRefresh={() => loadAllData(true)}
               />

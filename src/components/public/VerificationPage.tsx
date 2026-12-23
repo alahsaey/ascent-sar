@@ -16,9 +16,18 @@ import {
   Sparkles,
   MapPin,
   Clock,
-  Timer
+  Timer,
+  CreditCard,
+  Ticket,
+  Send
 } from 'lucide-react';
-import { verifyEmployeeTravel, getActiveEmployeeList, subscribeToEmployeeLists } from '../../services/db';
+import {
+  verifyEmployeeTravel,
+  getActiveEmployeeList,
+  subscribeToEmployeeLists,
+  submitBoardingDetails,
+  normalizeArabicDigits
+} from '../../services/db';
 import { VerificationResult, EmployeeList } from '../../types';
 import { formatArabicDateTime, formatArabicDateTimeWithSeconds } from '../../utils/date';
 import { SarLogo } from '../SarLogo';
@@ -42,6 +51,19 @@ export const VerificationPage: React.FC<VerificationPageProps> = ({
   const [checkedAtFormatted, setCheckedAtFormatted] = useState<string>('');
   const [inquiryTimestampFormatted, setInquiryTimestampFormatted] = useState<string>('');
   const [currentLiveTime, setCurrentLiveTime] = useState<string>('');
+
+  // Boarding Details Form State (Shown ONLY when authorized)
+  const [nationalId, setNationalId] = useState('');
+  const [tripNumber, setTripNumber] = useState('');
+  const [nationalIdError, setNationalIdError] = useState<string | null>(null);
+  const [tripNumberError, setTripNumberError] = useState<string | null>(null);
+  const [boardingError, setBoardingError] = useState<string | null>(null);
+  const [boardingSubmitting, setBoardingSubmitting] = useState(false);
+  const [boardingSaved, setBoardingSaved] = useState<{
+    nationalId: string;
+    tripNumber: string;
+    confirmedAtFormatted: string;
+  } | null>(null);
 
   useEffect(() => {
     // Live Clock Ticker
@@ -81,10 +103,21 @@ export const VerificationPage: React.FC<VerificationPageProps> = ({
     };
   }, []);
 
+  const resetBoardingForm = () => {
+    setNationalId('');
+    setTripNumber('');
+    setNationalIdError(null);
+    setTripNumberError(null);
+    setBoardingError(null);
+    setBoardingSubmitting(false);
+    setBoardingSaved(null);
+  };
+
   const handleVerify = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     setErrorMessage(null);
     setResult(null);
+    resetBoardingForm();
 
     const trimmed = employeeNumber.trim();
 
@@ -118,10 +151,75 @@ export const VerificationPage: React.FC<VerificationPageProps> = ({
     }
   };
 
+  const handleNationalIdChange = (rawVal: string) => {
+    // Convert Arabic-Indic numerals to Western digits and strictly keep digits only (max 10)
+    const digitsOnly = normalizeArabicDigits(rawVal).replace(/\D/g, '').slice(0, 10);
+    setNationalId(digitsOnly);
+    if (nationalIdError) setNationalIdError(null);
+    if (boardingError) setBoardingError(null);
+  };
+
+  const handleBoardingSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!result || !result.authorized) return;
+
+    setNationalIdError(null);
+    setTripNumberError(null);
+    setBoardingError(null);
+
+    const cleanId = normalizeArabicDigits(nationalId).replace(/\D/g, '');
+    const cleanTrip = normalizeArabicDigits(tripNumber).trim();
+
+    let hasError = false;
+
+    if (!cleanId) {
+      setNationalIdError('يرجى إدخال رقم بطاقة الأحوال (الهوية الوطنية) المكون من 10 أرقام.');
+      hasError = true;
+    } else if (cleanId.length !== 10) {
+      setNationalIdError(
+        `يجب أن يتكون رقم بطاقة الأحوال (الهوية الوطنية) من 10 أرقام بالضبط (المُدخل حالياً ${cleanId.length} ${cleanId.length === 1 ? 'رقم' : cleanId.length === 2 ? 'رقمين' : 'أرقام'}).`
+      );
+      hasError = true;
+    }
+
+    if (!cleanTrip) {
+      setTripNumberError('يرجى إدخال رقم الرحلة (حقل مطلوب).');
+      hasError = true;
+    }
+
+    if (hasError) return;
+
+    setBoardingSubmitting(true);
+    try {
+      const savedLog = await submitBoardingDetails({
+        logId: result.logId,
+        employeeNumber: result.employeeNumber,
+        employeeName: result.employeeName,
+        allowedRoute: result.allowedRoute,
+        listTitle: result.listTitle,
+        nationalId: cleanId,
+        tripNumber: cleanTrip,
+      });
+
+      setBoardingSaved({
+        nationalId: savedLog.nationalId || cleanId,
+        tripNumber: savedLog.tripNumber || cleanTrip,
+        confirmedAtFormatted: formatArabicDateTimeWithSeconds(
+          savedLog.boardingConfirmedAt || new Date().toISOString()
+        ),
+      });
+    } catch (err: any) {
+      setBoardingError(err?.message || 'تعذر حفظ بيانات الهوية والرحلة حالياً. يرجى المحاولة مرة أخرى.');
+    } finally {
+      setBoardingSubmitting(false);
+    }
+  };
+
   const handleReset = () => {
     setEmployeeNumber('');
     setResult(null);
     setErrorMessage(null);
+    resetBoardingForm();
   };
 
   return (
@@ -346,6 +444,209 @@ export const VerificationPage: React.FC<VerificationPageProps> = ({
                         </span>
                         <span className="font-bold text-[#005443]">بيانات رسمية لحظية معتمدة من سار</span>
                       </div>
+                    </div>
+
+                    {/* Step 2: National ID & Trip Number Boarding Form (Strictly inside Authorized Green Card) */}
+                    <div className="mt-5 mb-5 text-right">
+                      {boardingSaved ? (
+                        /* Success Confirmation Card after saving National ID & Trip Number */
+                        <div
+                          id="boarding-saved-confirmation"
+                          className="bg-white border-2 border-[#008269] rounded-2xl p-4 sm:p-5 shadow-sm space-y-3.5 animate-in fade-in duration-200"
+                        >
+                          <div className="flex items-center gap-2.5 text-[#005443]">
+                            <div className="w-9 h-9 rounded-xl bg-[#008269] text-white flex items-center justify-center shrink-0">
+                              <CheckCheck className="w-5 h-5" />
+                            </div>
+                            <div>
+                              <h4 className="text-sm sm:text-base font-black text-[#005443]">
+                                تم حفظ وتأكيد بيانات الصعود بنجاح
+                              </h4>
+                              <p className="text-[11px] font-semibold text-[#006B56]">
+                                تم ربط رقم الهوية ورقم الرحلة بأمر الإركاب وتوثيقها في لوحة التحكم والتقارير.
+                              </p>
+                            </div>
+                          </div>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 bg-[#E8F8F4]/70 border border-[#8EDECB] rounded-xl p-3 text-xs">
+                            <div className="flex items-center justify-between sm:flex-col sm:items-start gap-1">
+                              <span className="text-slate-600 font-bold">رقم بطاقة الأحوال (الهوية):</span>
+                              <span className="font-mono font-black text-sm text-[#002B49] dir-ltr">
+                                {boardingSaved.nationalId}
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between sm:flex-col sm:items-start gap-1">
+                              <span className="text-slate-600 font-bold">رقم الرحلة:</span>
+                              <span className="font-mono font-black text-sm text-[#008269] dir-ltr bg-white px-2.5 py-0.5 rounded-md border border-[#8EDECB]">
+                                {boardingSaved.tripNumber}
+                              </span>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center justify-between text-[11px] text-slate-500 pt-1">
+                            <span>وقت التأكيد والحفظ:</span>
+                            <span className="font-mono font-bold text-[#002B49] dir-ltr">
+                              {boardingSaved.confirmedAtFormatted}
+                            </span>
+                          </div>
+
+                          <button
+                            id="btn-new-verification-after-save"
+                            type="button"
+                            onClick={handleReset}
+                            className="w-full h-11 rounded-xl bg-[#008269] hover:bg-[#006B56] active:scale-[0.99] text-white font-black text-xs sm:text-sm flex items-center justify-center gap-2 transition-all shadow-xs cursor-pointer"
+                          >
+                            <RotateCcw className="w-4 h-4" />
+                            <span>بدء عملية تحقق جديدة</span>
+                          </button>
+                        </div>
+                      ) : (
+                        /* Input Form for National ID (10 digits) + Trip Number */
+                        <form
+                          id="boarding-details-form"
+                          onSubmit={handleBoardingSubmit}
+                          noValidate
+                          className="bg-white border-2 border-[#008269]/40 rounded-2xl p-4 sm:p-5 shadow-xs space-y-4"
+                        >
+                          <div className="flex items-center gap-2.5 border-b border-[#E8F8F4] pb-3">
+                            <div className="w-9 h-9 rounded-xl bg-[#008269]/10 text-[#008269] flex items-center justify-center shrink-0">
+                              <Ticket className="w-5 h-5" />
+                            </div>
+                            <div>
+                              <h4 className="text-sm font-black text-[#002B49]">
+                                استكمال بيانات الهوية ورقم الرحلة
+                              </h4>
+                              <p className="text-[11px] text-slate-500 font-medium">
+                                أدخل رقم بطاقة الأحوال ورقم الرحلة لتأكيد وتوثيق صعود الموظف
+                              </p>
+                            </div>
+                          </div>
+
+                          {/* National ID Input */}
+                          <div>
+                            <div className="flex items-center justify-between mb-1.5">
+                              <label
+                                htmlFor="national-id-input"
+                                className="text-xs font-bold text-[#002B49] flex items-center gap-1.5"
+                              >
+                                <CreditCard className="w-3.5 h-3.5 text-[#008269]" />
+                                <span>رقم بطاقة الأحوال (الهوية الوطنية)</span>
+                                <span className="text-rose-600">*</span>
+                              </label>
+                              <span
+                                className={`text-[11px] font-mono font-bold px-2 py-0.5 rounded-md ${
+                                  nationalId.length === 10
+                                    ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
+                                    : nationalId.length > 0
+                                    ? 'bg-amber-100 text-amber-800 border border-amber-200'
+                                    : 'bg-slate-100 text-slate-500'
+                                }`}
+                              >
+                                {nationalId.length} / 10
+                              </span>
+                            </div>
+
+                            <input
+                              id="national-id-input"
+                              type="text"
+                              inputMode="numeric"
+                              pattern="[0-9]*"
+                              maxLength={10}
+                              dir="ltr"
+                              value={nationalId}
+                              onChange={(e) => handleNationalIdChange(e.target.value)}
+                              placeholder="10 أرقام (مثال: 1098765432)"
+                              className={`w-full h-12 px-4 text-center font-mono text-base font-black tracking-widest rounded-xl border-2 transition-all focus:outline-none focus:ring-4 ${
+                                nationalIdError
+                                  ? 'bg-[#FEF3F2] border-[#C8102E] text-[#800A1D] focus:ring-rose-200'
+                                  : nationalId.length === 10
+                                  ? 'bg-emerald-50/40 border-[#008269] text-[#002B49] focus:ring-[#008269]/15'
+                                  : 'bg-[#F4F7F9] border-slate-200 text-[#002B49] focus:bg-white focus:border-[#008269] focus:ring-[#008269]/15'
+                              } placeholder:font-sans placeholder:tracking-normal placeholder:text-xs placeholder:font-medium placeholder:text-slate-400`}
+                            />
+
+                            {nationalIdError && (
+                              <p
+                                role="alert"
+                                className="mt-1.5 text-[11px] font-bold text-[#C8102E] flex items-start gap-1.5"
+                              >
+                                <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                                <span>{nationalIdError}</span>
+                              </p>
+                            )}
+                          </div>
+
+                          {/* Trip Number Input */}
+                          <div>
+                            <label
+                              htmlFor="trip-number-input"
+                              className="text-xs font-bold text-[#002B49] mb-1.5 flex items-center gap-1.5"
+                            >
+                              <TrainTrack className="w-3.5 h-3.5 text-[#008269]" />
+                              <span>رقم الرحلة</span>
+                              <span className="text-rose-600">*</span>
+                            </label>
+
+                            <input
+                              id="trip-number-input"
+                              type="text"
+                              dir="ltr"
+                              maxLength={60}
+                              value={tripNumber}
+                              onChange={(e) => {
+                                setTripNumber(e.target.value);
+                                if (tripNumberError) setTripNumberError(null);
+                                if (boardingError) setBoardingError(null);
+                              }}
+                              placeholder="مثال: 402 أو SAR-105"
+                              className={`w-full h-12 px-4 text-center font-mono text-base font-black tracking-wider rounded-xl border-2 transition-all focus:outline-none focus:ring-4 ${
+                                tripNumberError
+                                  ? 'bg-[#FEF3F2] border-[#C8102E] text-[#800A1D] focus:ring-rose-200'
+                                  : 'bg-[#F4F7F9] border-slate-200 text-[#002B49] focus:bg-white focus:border-[#008269] focus:ring-[#008269]/15'
+                              } placeholder:font-sans placeholder:tracking-normal placeholder:text-xs placeholder:font-medium placeholder:text-slate-400`}
+                            />
+
+                            {tripNumberError && (
+                              <p
+                                role="alert"
+                                className="mt-1.5 text-[11px] font-bold text-[#C8102E] flex items-start gap-1.5"
+                              >
+                                <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                                <span>{tripNumberError}</span>
+                              </p>
+                            )}
+                          </div>
+
+                          {/* Duplicate / Submission Error Alert */}
+                          {boardingError && (
+                            <div
+                              id="boarding-error-alert"
+                              role="alert"
+                              className="p-3 rounded-xl bg-[#FEF3F2] border border-[#FDA29B] text-[#800A1D] text-xs font-bold flex items-start gap-2 animate-in fade-in"
+                            >
+                              <AlertTriangle className="w-4 h-4 text-[#C8102E] shrink-0 mt-0.5" />
+                              <span className="leading-relaxed">{boardingError}</span>
+                            </div>
+                          )}
+
+                          {/* Submit Button */}
+                          <button
+                            id="btn-submit-boarding-details"
+                            type="submit"
+                            disabled={boardingSubmitting}
+                            className="w-full h-12 rounded-xl bg-[#008269] hover:bg-[#006B56] active:scale-[0.99] text-white font-black text-sm flex items-center justify-center gap-2 transition-all shadow-sm hover:shadow-md disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
+                          >
+                            {boardingSubmitting ? (
+                              <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                            ) : (
+                              <>
+                                <Send className="w-4 h-4" />
+                                <span>تأكيد وإرسال (حفظ البيانات)</span>
+                              </>
+                            )}
+                          </button>
+                        </form>
+                      )}
                     </div>
 
                     {/* Subtle divider */}

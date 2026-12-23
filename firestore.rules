@@ -40,10 +40,24 @@ service cloud.firestore {
       allow write: if true;
     }
 
-    // Verification Logs
+    // Verification Logs (with optional 10-digit National ID & Trip Number boarding confirmation)
     match /verification_logs/{logId} {
-      allow create: if true;
-      allow read, update, delete: if true;
+      function hasValidBoardingFields() {
+        return (!request.resource.data.keys().hasAny(['nationalId'])
+                || (request.resource.data.nationalId is string
+                    && request.resource.data.nationalId.matches('^[0-9]{10}$')))
+            && (!request.resource.data.keys().hasAny(['tripNumber'])
+                || (request.resource.data.tripNumber is string
+                    && request.resource.data.tripNumber.size() > 0
+                    && request.resource.data.tripNumber.size() <= 60));
+      }
+
+      allow read: if true;
+      allow create: if request.resource.data.employeeNumber is string
+                    && request.resource.data.result in ['AUTHORIZED', 'NOT_AUTHORIZED']
+                    && hasValidBoardingFields();
+      allow update: if hasValidBoardingFields();
+      allow delete: if true;
     }
 
     // Audit Logs - Immutable forensic security logs

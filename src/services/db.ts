@@ -481,8 +481,9 @@ export async function verifyEmployeeTravel(employeeNumberRaw: string): Promise<V
   };
 
   // Record in centralized Firestore verification logs reliably across all browsers & devices
+  let createdLogId: string | undefined;
   try {
-    await recordVerificationLog({
+    createdLogId = await recordVerificationLog({
       employeeNumber,
       employeeName,
       allowedRoute,
@@ -500,14 +501,151 @@ export async function verifyEmployeeTravel(employeeNumberRaw: string): Promise<V
     console.error('Verification log recording error:', err);
   }
 
-  return result;
+  return {
+    ...result,
+    logId: createdLogId,
+  };
+}
+
+/**
+ * Helper: converts Arabic-Indic digits (٠-٩) to Western digits (0-9)
+ */
+export function normalizeArabicDigits(raw: string): string {
+  const map: Record<string, string> = {
+    '٠': '0', '١': '1', '٢': '2', '٣': '3', '٤': '4',
+    '٥': '5', '٦': '6', '٧': '7', '٨': '8', '٩': '9'
+  };
+  return String(raw || '').replace(/[٠-٩]/g, (c) => map[c] || c);
+}
+
+function normalizeTripKey(trip?: string): string {
+  return normalizeArabicDigits(String(trip || '')).trim().toUpperCase();
+}
+
+/**
+ * Saves the National ID (10 digits) and Trip Number for an authorized verification record.
+ * Strictly validates inputs and prevents duplicate submission of the same National ID on the same Trip Number
+ * across both local cache and centralized Firestore database.
+ */
+export async function submitBoardingDetails(params: {
+  logId?: string;
+  employeeNumber: string;
+  employeeName?: string;
+  allowedRoute?: string;
+  listTitle?: string;
+  nationalId: string;
+  tripNumber: string;
+}): Promise<VerificationLog> {
+  const cleanNationalId = normalizeArabicDigits(params.nationalId).replace(/\s+/g, '');
+  const cleanTripNumber = normalizeArabicDigits(params.tripNumber).trim();
+
+  if (!/^\d{10}$/.test(cleanNationalId)) {
+    throw new Error('يجب أن يتكون رقم الهوية الوطنية من 10 أرقام بالضبط (أرقام فقط).');
+  }
+
+  if (!cleanTripNumber) {
+    throw new Error('يرجى إدخال رقم الرحلة.');
+  }
+
+  if (cleanTripNumber.length > 60) {
+    throw new Error('رقم الرحلة طويل جداً. يرجى إدخال رقم رحلة صحيح.');
+  }
+
+  const normalizedTrip = normalizeTripKey(cleanTripNumber);
+  const localLogs = getLocal<VerificationLog[]>(LOCAL_KEY_LOGS, []);
+
+  // 1. Instant local duplicate check (same nationalId + same tripNumber)
+  const localDuplicate = localLogs.find(
+    (l) =>
+      l.id !== params.logId &&
+      l.nationalId === cleanNationalId &&
+      normalizeTripKey(l.tripNumber) === normalizedTrip
+  );
+
+  if (localDuplicate) {
+    throw new Error(
+      `تنبيه: تم تسجيل رقم الهوية (${cleanNationalId}) مسبقاً على نفس رقم الرحلة (${cleanTripNumber}). لا يمكن تكرار التسجيل لنفس الرحلة.`
+    );
+  }
+
+  // 2. Cloud Firestore cross-device duplicate check (single-field query avoids composite index requirement)
+  try {
+    const dupQuery = query(
+      collection(db, LOGS_COLLECTION),
+      where('nationalId', '==', cleanNationalId),
+      limit(100)
+    );
+    const dupSnap = await withTimeout(getDocs(dupQuery), 4000);
+    const remoteDuplicate = dupSnap.docs.find((d) => {
+      const data = d.data() as VerificationLog;
+      return d.id !== params.logId && normalizeTripKey(data.tripNumber) === normalizedTrip;
+    });
+
+    if (remoteDuplicate) {
+      throw new Error(
+        `تنبيه: تم تسجيل رقم الهوية (${cleanNationalId}) مسبقاً على نفس رقم الرحلة (${cleanTripNumber}). لا يمكن تكرار التسجيل لنفس الرحلة.`
+      );
+    }
+  } catch (err: any) {
+    // Re-throw duplicate validation error; gracefully continue if offline/timeout
+    if (err?.message && err.message.startsWith('تنبيه:')) {
+      throw err;
+    }
+    console.warn('Firestore duplicate check offline fallback:', err);
+  }
+
+  const now = new Date().toISOString();
+  const clientInfo = detectClientEnvironment();
+  const targetLogId = params.logId || ('log-' + Date.now() + '-' + Math.random().toString(36).substring(2, 7));
+
+  const existingLocal = localLogs.find((l) => l.id === targetLogId);
+  const updatedLog: VerificationLog = {
+    id: targetLogId,
+    employeeNumber: String(existingLocal?.employeeNumber || params.employeeNumber || '').trim(),
+    employeeName: existingLocal?.employeeName || params.employeeName || 'موظف مصرح',
+    allowedRoute: existingLocal?.allowedRoute || params.allowedRoute || 'كافة المسارات المعتمدة',
+    result: 'AUTHORIZED',
+    listId: existingLocal?.listId || 'ACTIVE',
+    listTitle: existingLocal?.listTitle || params.listTitle || 'القائمة المعتمدة',
+    checkedAt: existingLocal?.checkedAt || now,
+    nationalId: cleanNationalId,
+    tripNumber: cleanTripNumber,
+    boardingConfirmed: true,
+    boardingConfirmedAt: now,
+    userAgent: existingLocal?.userAgent || clientInfo.fullUserAgent,
+    deviceType: existingLocal?.deviceType || clientInfo.deviceType,
+    browserName: existingLocal?.browserName || clientInfo.browserName,
+    osName: existingLocal?.osName || clientInfo.osName,
+    deviceLabel: existingLocal?.deviceLabel || clientInfo.summaryLabelAr,
+  };
+
+  // 3. Update localStorage immediately
+  try {
+    const nextLogs = [updatedLog, ...localLogs.filter((l) => l.id !== targetLogId)].slice(0, 2000);
+    setLocal(LOCAL_KEY_LOGS, nextLogs);
+  } catch (err) {
+    console.error('Local boarding update error:', err);
+  }
+
+  // 4. Persist to Firestore (merge: true creates or updates atomically without failing if initial doc wasn't synced)
+  const firestoreCleanData = cleanFirestoreData(updatedLog);
+  try {
+    await setDoc(doc(db, LOGS_COLLECTION, targetLogId), firestoreCleanData, { merge: true });
+  } catch (err) {
+    console.warn('Firestore boarding details write note:', err);
+  }
+
+  // 5. Notify open admin tabs immediately
+  broadcastStorageChange('update_verification_boarding', updatedLog);
+
+  return updatedLog;
 }
 
 /**
  * Records a verification log entry to both local cache and Firestore cloud database.
  * Completely immune to undefined values and provides rich device tracking across all platforms.
  */
-export async function recordVerificationLog(log: Omit<VerificationLog, 'id'>): Promise<void> {
+export async function recordVerificationLog(log: Omit<VerificationLog, 'id'>): Promise<string> {
   const id = 'log-' + Date.now() + '-' + Math.random().toString(36).substring(2, 7);
   const clientInfo = parseUserAgentString(log.userAgent);
 
@@ -547,6 +685,8 @@ export async function recordVerificationLog(log: Omit<VerificationLog, 'id'>): P
 
   // 3. Instant local notification
   broadcastStorageChange('new_verification_log', fullLog);
+
+  return id;
 }
 
 /**
@@ -1161,6 +1301,29 @@ export async function getDashboardStats() {
   const totalActiveEmployees = activeLists.reduce((sum, l) => sum + (l.totalRecords || 0), 0);
   const authorizedCount = logs.filter(l => l.result === 'AUTHORIZED').length;
   const notAuthorizedCount = logs.filter(l => l.result === 'NOT_AUTHORIZED').length;
+  const confirmedBoardingLogs = logs.filter(l => Boolean(l.tripNumber && l.nationalId));
+
+  // Aggregate confirmed passengers per trip number
+  const tripMap = new Map<string, { tripNumber: string; count: number; latestAt: string }>();
+  for (const log of confirmedBoardingLogs) {
+    const trip = String(log.tripNumber || '').trim();
+    if (!trip) continue;
+    const key = trip.toUpperCase();
+    const ts = log.boardingConfirmedAt || log.checkedAt;
+    const existing = tripMap.get(key);
+    if (existing) {
+      existing.count += 1;
+      if (new Date(ts).getTime() > new Date(existing.latestAt).getTime()) {
+        existing.latestAt = ts;
+      }
+    } else {
+      tripMap.set(key, { tripNumber: trip, count: 1, latestAt: ts });
+    }
+  }
+
+  const tripSummary = Array.from(tripMap.values()).sort(
+    (a, b) => new Date(b.latestAt).getTime() - new Date(a.latestAt).getTime()
+  );
 
   const todayStr = getTodayISODate();
   const todayLogs = logs.filter(l => isMatchingFilterDate(l.checkedAt, todayStr));
@@ -1176,6 +1339,9 @@ export async function getDashboardStats() {
     totalVerifications: logs.length,
     authorizedCount,
     notAuthorizedCount,
+    confirmedBoardingCount: confirmedBoardingLogs.length,
+    uniqueTripsCount: tripSummary.length,
+    tripSummary,
     todayVerifications: todayLogs.length,
     todayAuthorized,
     todayNotAuthorized,

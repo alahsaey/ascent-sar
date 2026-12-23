@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState, useMemo } from 'react';
 import {
   Users,
   Calendar,
@@ -15,7 +15,11 @@ import {
   Smartphone,
   Tablet,
   Monitor,
-  Globe
+  Globe,
+  CreditCard,
+  Ticket,
+  Search,
+  BarChart3
 } from 'lucide-react';
 import { EmployeeList, VerificationLog } from '../../types';
 import { formatArabicDateTime } from '../../utils/date';
@@ -31,30 +35,61 @@ interface AdminDashboardProps {
     totalVerifications: number;
     authorizedCount: number;
     notAuthorizedCount: number;
+    confirmedBoardingCount?: number;
+    uniqueTripsCount?: number;
+    tripSummary?: { tripNumber: string; count: number; latestAt: string }[];
     recentLogs: VerificationLog[];
   };
+  allLogs: VerificationLog[];
   onOpenUpload: () => void;
   onNavigateTab: (tab: string) => void;
 }
 
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   stats,
+  allLogs,
   onOpenUpload,
   onNavigateTab,
 }) => {
   const {
     activeList,
-    latestList,
     activeEmployeesCount,
     totalVerifications,
     authorizedCount,
     notAuthorizedCount,
+    confirmedBoardingCount = 0,
+    uniqueTripsCount = 0,
+    tripSummary = [],
     recentLogs,
   } = stats;
+
+  const [quickQuery, setQuickQuery] = useState('');
+  const [quickTripFilter, setQuickTripFilter] = useState('ALL');
 
   const authPercent = totalVerifications > 0
     ? Math.round((authorizedCount / totalVerifications) * 100)
     : 0;
+
+  // When searching or filtering on the dashboard, search across ALL logs; otherwise show recent 10
+  const displayedLogs = useMemo(() => {
+    const q = quickQuery.trim().toLowerCase();
+    const hasFilter = Boolean(q) || quickTripFilter !== 'ALL';
+    const source = hasFilter ? allLogs : recentLogs;
+    return source
+      .filter((log) => {
+        const matchesQuery =
+          !q ||
+          (log.employeeNumber && log.employeeNumber.toLowerCase().includes(q)) ||
+          (log.nationalId && log.nationalId.toLowerCase().includes(q)) ||
+          (log.tripNumber && log.tripNumber.toLowerCase().includes(q)) ||
+          (log.employeeName && log.employeeName.toLowerCase().includes(q));
+        const matchesTrip =
+          quickTripFilter === 'ALL' ||
+          (log.tripNumber && log.tripNumber.trim().toUpperCase() === quickTripFilter.toUpperCase());
+        return matchesQuery && matchesTrip;
+      })
+      .slice(0, hasFilter ? 50 : 10);
+  }, [allLogs, recentLogs, quickQuery, quickTripFilter]);
 
   return (
     <div className="space-y-6">
@@ -163,6 +198,68 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         </div>
       </div>
 
+      {/* Quick Trip Passenger Summary Strip */}
+      <div className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-2xs">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-100">
+          <div>
+            <h3 className="text-base font-black text-[#002B49] flex items-center gap-2">
+              <BarChart3 className="w-5 h-5 text-[#008269]" />
+              <span>إحصائية الركاب المؤكدين لكل رقم رحلة</span>
+            </h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              إجمالي الركاب المؤكدين ببيانات الهوية والرحلة:{' '}
+              <strong className="font-mono text-[#008269]">{confirmedBoardingCount.toLocaleString('ar-SA')}</strong> راكب عبر{' '}
+              <strong className="font-mono text-[#002B49]">{uniqueTripsCount.toLocaleString('ar-SA')}</strong> رحلة
+            </p>
+          </div>
+
+          <button
+            onClick={() => onNavigateTab('reports')}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#008269]/10 hover:bg-[#008269]/20 text-[#008269] text-xs font-bold transition-colors cursor-pointer self-start sm:self-auto"
+          >
+            <span>فتح قسم التقارير الكامل</span>
+            <ArrowUpRight className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        {tripSummary.length === 0 ? (
+          <div className="py-5 text-center text-xs text-slate-400">
+            لم يتم تسجيل بيانات هوية ورحلة لأي راكب بعد. ستظهر إحصائيات الرحلات هنا تلقائياً فور تأكيد أول راكب.
+          </div>
+        ) : (
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-3 mt-4">
+            {tripSummary.slice(0, 12).map((trip) => {
+              const isSelected = quickTripFilter.toUpperCase() === trip.tripNumber.toUpperCase();
+              return (
+                <button
+                  key={trip.tripNumber}
+                  type="button"
+                  onClick={() => setQuickTripFilter(isSelected ? 'ALL' : trip.tripNumber)}
+                  className={`p-3 rounded-xl border text-right transition-all cursor-pointer ${
+                    isSelected
+                      ? 'bg-[#008269] text-white border-[#008269] shadow-sm'
+                      : 'bg-[#F4F7F9] hover:bg-[#E8F8F4] border-slate-200 hover:border-[#8EDECB]'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-1 mb-1">
+                    <span className={`text-[10px] font-bold ${isSelected ? 'text-emerald-100' : 'text-slate-500'}`}>
+                      رقم الرحلة
+                    </span>
+                    <Ticket className={`w-3.5 h-3.5 ${isSelected ? 'text-white' : 'text-[#008269]'}`} />
+                  </div>
+                  <div className={`font-mono font-black text-sm dir-ltr text-right truncate ${isSelected ? 'text-white' : 'text-[#002B49]'}`}>
+                    {trip.tripNumber}
+                  </div>
+                  <div className={`text-[11px] font-bold mt-1 ${isSelected ? 'text-emerald-50' : 'text-[#008269]'}`}>
+                    {trip.count.toLocaleString('ar-SA')} {trip.count === 1 ? 'راكب مؤكد' : 'ركاب مؤكدين'}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
       {/* Active List Card Info */}
       <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-2xs">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-4 border-b border-slate-100 gap-3">
@@ -228,26 +325,54 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         )}
       </div>
 
-      {/* Recent Verification Logs */}
+      {/* Recent Verification Logs with Quick Search & Trip Filter */}
       <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-2xs">
-        <div className="flex items-center justify-between pb-4 border-b border-slate-100">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 pb-4 border-b border-slate-100">
           <div>
             <h3 className="text-base font-black text-[#002B49] flex items-center gap-2">
               <Clock className="w-5 h-5 text-slate-700" />
-              <span>آخر عمليات التحقق</span>
+              <span>آخر عمليات التحقق وتأكيد الإركاب</span>
             </h3>
             <p className="text-xs text-slate-500 mt-0.5">
-              تحديث فوري لعمليات البحث التي يجريها الموظفون عبر البوابة
+              تحديث فوري مع إمكانية البحث السريع بالرقم الوظيفي أو رقم الهوية أو رقم الرحلة
             </p>
           </div>
 
-          <button
-            onClick={() => onNavigateTab('logs')}
-            className="text-xs font-bold text-[#008269] hover:text-[#005544] flex items-center gap-1 cursor-pointer"
-          >
-            <span>عرض السجل الكامل</span>
-            <ArrowUpRight className="w-3.5 h-3.5" />
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative min-w-[210px]">
+              <input
+                type="text"
+                value={quickQuery}
+                onChange={(e) => setQuickQuery(e.target.value)}
+                placeholder="بحث برقم الرحلة، الهوية، أو الرقم الوظيفي..."
+                className="w-full h-9 px-3 pr-8 text-xs bg-[#F4F7F9] border border-slate-300 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#008269]/20 focus:border-[#008269]"
+              />
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute right-2.5 top-1/2 -translate-y-1/2" />
+            </div>
+
+            {tripSummary.length > 0 && (
+              <select
+                value={quickTripFilter}
+                onChange={(e) => setQuickTripFilter(e.target.value)}
+                className="h-9 px-3 text-xs bg-[#F4F7F9] border border-slate-300 rounded-xl focus:bg-white focus:outline-none focus:border-[#008269] font-medium text-slate-700 cursor-pointer"
+              >
+                <option value="ALL">جميع الرحلات</option>
+                {tripSummary.map((t) => (
+                  <option key={t.tripNumber} value={t.tripNumber}>
+                    رحلة {t.tripNumber} ({t.count})
+                  </option>
+                ))}
+              </select>
+            )}
+
+            <button
+              onClick={() => onNavigateTab('logs')}
+              className="text-xs font-bold text-[#008269] hover:text-[#005544] flex items-center gap-1 cursor-pointer px-2"
+            >
+              <span>عرض السجل الكامل</span>
+              <ArrowUpRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
         </div>
 
         <div className="overflow-x-auto mt-4">
@@ -256,21 +381,24 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               <tr className="border-b border-slate-200 text-slate-500 font-bold bg-[#F4F7F9]">
                 <th className="py-3 px-3">الرقم الوظيفي</th>
                 <th className="py-3 px-3">اسم الموظف</th>
+                <th className="py-3 px-3">رقم بطاقة الأحوال</th>
+                <th className="py-3 px-3">رقم الرحلة</th>
                 <th className="py-3 px-3">النتيجة</th>
                 <th className="py-3 px-3">تاريخ ووقت التحقق</th>
-                <th className="py-3 px-3">القائمة المستخدمة</th>
                 <th className="py-3 px-3">الجهاز / المتصفح</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {recentLogs.length === 0 ? (
+              {displayedLogs.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="py-8 text-center text-slate-400 text-xs">
-                    لا توجد عمليات استعلام مسجلة حتى الآن
+                  <td colSpan={7} className="py-8 text-center text-slate-400 text-xs">
+                    {quickQuery || quickTripFilter !== 'ALL'
+                      ? 'لا توجد سجلات تطابق عبارة البحث أو رقم الرحلة المحدد'
+                      : 'لا توجد عمليات استعلام مسجلة حتى الآن'}
                   </td>
                 </tr>
               ) : (
-                recentLogs.map((log) => {
+                displayedLogs.map((log) => {
                   const dev = parseUserAgentString(log.userAgent);
                   const effectiveDevType = log.deviceType || dev.deviceType;
                   const effectiveBrowser = log.browserName || dev.browserName;
@@ -283,7 +411,27 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       <td className="py-3 px-3 font-bold text-slate-800">
                         {log.employeeName || '-'}
                       </td>
-                      <td className="py-3 px-3">
+                      <td className="py-3 px-3 font-mono font-bold text-[#002B49] dir-ltr text-right whitespace-nowrap">
+                        {log.nationalId ? (
+                          <span className="inline-flex items-center gap-1 bg-slate-100 px-2 py-0.5 rounded-md border border-slate-200 text-[11px]">
+                            <CreditCard className="w-3 h-3 text-[#008269]" />
+                            <span>{log.nationalId}</span>
+                          </span>
+                        ) : (
+                          <span className="text-slate-400 font-normal font-sans">-</span>
+                        )}
+                      </td>
+                      <td className="py-3 px-3 font-mono font-bold whitespace-nowrap">
+                        {log.tripNumber ? (
+                          <span className="inline-flex items-center gap-1 bg-[#E8F8F4] text-[#005443] px-2 py-0.5 rounded-md border border-[#8EDECB] text-[11px] dir-ltr">
+                            <Ticket className="w-3 h-3 text-[#008269]" />
+                            <span>{log.tripNumber}</span>
+                          </span>
+                        ) : (
+                          <span className="text-slate-400 font-normal font-sans">-</span>
+                        )}
+                      </td>
+                      <td className="py-3 px-3 whitespace-nowrap">
                         {log.result === 'AUTHORIZED' ? (
                           <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#008269]/15 text-[#008269] font-black text-[11px] border border-[#008269]/30">
                             <CheckCircle2 className="w-3.5 h-3.5 text-[#008269]" />
@@ -296,11 +444,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           </span>
                         )}
                       </td>
-                      <td className="py-3 px-3 text-slate-600 font-medium">
+                      <td className="py-3 px-3 text-slate-600 font-medium whitespace-nowrap">
                         {formatArabicDateTime(log.checkedAt)}
-                      </td>
-                      <td className="py-3 px-3 text-slate-500 text-xs">
-                        {log.listTitle}
                       </td>
                       <td className="py-3 px-3">
                         <div className="flex items-center gap-1.5" title={dev.summaryLabelAr}>

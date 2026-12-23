@@ -53,16 +53,26 @@
     },
     {
       "name": "verification_logs",
-      "description": "Logs of all employee travel permit checks",
+      "description": "Logs of all employee travel permit checks and confirmed boarding details",
       "fields": {
         "id": "string",
-        "employee_number": "string",
+        "employeeNumber": "string",
+        "employeeName": "string",
+        "allowedRoute": "string",
         "result": "string ('AUTHORIZED' | 'NOT_AUTHORIZED')",
-        "list_id": "string",
-        "list_title": "string",
-        "checked_at": "string",
-        "ip_address": "string",
-        "user_agent": "string"
+        "listId": "string",
+        "listTitle": "string",
+        "checkedAt": "string",
+        "nationalId": "string (10 digits)",
+        "tripNumber": "string",
+        "boardingConfirmed": "boolean",
+        "boardingConfirmedAt": "string",
+        "ipAddress": "string",
+        "userAgent": "string",
+        "deviceType": "string",
+        "browserName": "string",
+        "osName": "string",
+        "deviceLabel": "string"
       }
     },
     {

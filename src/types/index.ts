@@ -48,6 +48,7 @@ export interface VerificationResult {
   allowedRoute?: string;
   department?: string;
   checkedAt?: string;
+  logId?: string;
 }
 
 export interface VerificationLog {
@@ -59,6 +60,10 @@ export interface VerificationLog {
   listId: string;
   listTitle: string;
   checkedAt: string;
+  nationalId?: string; // 10-digit Saudi National ID / Iqama entered after authorization
+  tripNumber?: string; // Trip number entered after authorization
+  boardingConfirmed?: boolean; // True once nationalId & tripNumber are submitted
+  boardingConfirmedAt?: string; // ISO timestamp of boarding details submission
   ipAddress?: string;
   userAgent?: string;
   deviceType?: 'desktop' | 'mobile' | 'tablet' | 'unknown';
