@@ -21,16 +21,28 @@ import {
   calculateAdminIntegrity
 } from './security';
 import { getTodayISODate, isMatchingFilterDate } from '../utils/date';
+import {
+  analyzeListsStatus,
+  formatISODateAr,
+  formatListPeriodShortAr,
+  getListApprovalTimestamp,
+  getListValidityState,
+  inferListPeriodType,
+  isValidISODateString
+} from '../utils/listValidity';
 import { detectClientEnvironment, parseUserAgentString } from '../utils/device';
 import {
   EmployeeList,
   VerificationLog,
   VerificationResult,
+  VerificationListMatch,
+  VerificationStatusCode,
   AuditLog,
   AdminUser,
   AdminRole,
   AdminPermissions,
   ListStatus,
+  ListPeriodType,
   ParsedEmployeeItem
 } from '../types';
 
@@ -241,18 +253,29 @@ export async function initializeDatabase(): Promise<void> {
 }
 
 /**
- * Retrieves all currently active and approved employee lists uploaded by admins.
+ * Retrieves all employee lists that are approved/active AND strictly valid TODAY (Asia/Riyadh).
+ * Automatically excludes expired lists (today > endDate) and future/upcoming lists (today < startDate).
  */
-export async function getActiveEmployeeLists(): Promise<EmployeeList[]> {
+export async function getActiveEmployeeLists(todayRiyadh?: string): Promise<EmployeeList[]> {
   const lists = await getAllEmployeeLists();
-  return lists.filter(l => l.status === 'active');
+  const today = todayRiyadh || getTodayISODate();
+  return lists.filter(l => getListValidityState(l, today) === 'active');
 }
 
 /**
- * Retrieves the primary/latest active employee list.
+ * Retrieves all employee lists that are approved/active AND scheduled for a future period (today < startDate, Asia/Riyadh).
  */
-export async function getActiveEmployeeList(): Promise<EmployeeList | null> {
-  const activeLists = await getActiveEmployeeLists();
+export async function getUpcomingEmployeeLists(todayRiyadh?: string): Promise<EmployeeList[]> {
+  const lists = await getAllEmployeeLists();
+  const today = todayRiyadh || getTodayISODate();
+  return lists.filter(l => getListValidityState(l, today) === 'upcoming');
+}
+
+/**
+ * Retrieves the primary/latest currently valid employee list (never expired or upcoming).
+ */
+export async function getActiveEmployeeList(todayRiyadh?: string): Promise<EmployeeList | null> {
+  const activeLists = await getActiveEmployeeLists(todayRiyadh);
   return activeLists[0] || null;
 }
 
@@ -405,7 +428,12 @@ export async function loadActiveEmployeesSet(targetListId?: string): Promise<Set
 
 /**
  * Public Verification function:
- * Strictly verifies the employee number against ALL active lists.
+ * Strictly verifies the employee number according to today's date in Asia/Riyadh:
+ * - Expired lists (endDate < today) are AUTOMATICALLY LOCKED and completely ignored.
+ * - Case 1: In >=1 currently valid list only -> AUTHORIZED (Green), shows boarding form.
+ * - Case 2: In >=1 currently valid list AND >=1 upcoming list -> AUTHORIZED (Green), dual-authorization badge & overlap banner.
+ * - Case 3: In >=1 upcoming list ONLY (not in current list) -> NOT AUTHORIZED (Red), NO form, clear Arabic reason explaining future travel date.
+ * - Case 4: Not in any current/upcoming list (or expired list only) -> NOT AUTHORIZED (Red), NO form.
  * Protected by Security Firewall (Rate limiting + Sanitization + Threat Shield).
  */
 export async function verifyEmployeeTravel(employeeNumberRaw: string): Promise<VerificationResult> {
@@ -435,18 +463,27 @@ export async function verifyEmployeeTravel(employeeNumberRaw: string): Promise<V
 
   const employeeNumber = cleanInput;
   const inquiryTime = new Date().toISOString();
+  const todayRiyadh = getTodayISODate();
   const clientInfo = detectClientEnvironment();
 
-  const activeLists = await getActiveEmployeeLists();
-  if (activeLists.length === 0) {
-    // Record inquiry even if no active list exists so administrators see all queries from all devices!
+  const allLists = await getAllEmployeeLists();
+  const analysis = analyzeListsStatus(allLists, todayRiyadh);
+  const currentActiveLists = analysis.activeLists;
+  const upcomingLists = analysis.upcomingLists;
+
+  // If there are NO currently active lists AND NO upcoming lists (all deleted/archived/expired)
+  if (currentActiveLists.length === 0 && upcomingLists.length === 0) {
+    const expiredNote = analysis.expiredLists.length > 0
+      ? 'جميع القوائم منتهية الصلاحية ومغلقة'
+      : 'لا توجد قائمة معتمدة حالياً';
+
     await recordVerificationLog({
       employeeNumber,
-      employeeName: 'غير مسجل (لا توجد قائمة نشطة)',
-      allowedRoute: 'لا توجد قائمة معتمدة',
+      employeeName: `غير مسجل (${expiredNote})`,
+      allowedRoute: 'لا توجد قائمة سارية',
       result: 'NOT_AUTHORIZED',
       listId: 'NONE',
-      listTitle: 'لا توجد قائمة معتمدة حالياً',
+      listTitle: expiredNote,
       checkedAt: inquiryTime,
       userAgent: clientInfo.fullUserAgent,
       deviceType: clientInfo.deviceType,
@@ -457,27 +494,133 @@ export async function verifyEmployeeTravel(employeeNumberRaw: string): Promise<V
     throw new Error('NO_ACTIVE_LIST');
   }
 
-  const authorizedSet = await loadActiveEmployeesSet();
-  const isAuthorized = authorizedSet.has(employeeNumber);
-  const details = isAuthorized ? activeEmployeesDetailsMap?.get(employeeNumber) : undefined;
+  // Evaluate employee inclusion in EVERY currently valid list (expired lists are never scanned)
+  const evaluateList = async (
+    list: EmployeeList,
+    validityState: 'active' | 'upcoming'
+  ): Promise<VerificationListMatch> => {
+    const listEmployees = await getListEmployees(list.id);
+    const matchedEmp = listEmployees.find((emp) => String(emp.number).trim() === employeeNumber);
+    return {
+      listId: list.id,
+      listTitle: list.title,
+      listVersion: list.versionNumber,
+      periodType: inferListPeriodType(list.startDate, list.endDate, list.periodType),
+      startDate: list.startDate,
+      endDate: list.endDate,
+      periodLabel: formatListPeriodShortAr(list),
+      approvedAt: getListApprovalTimestamp(list),
+      validityState,
+      included: Boolean(matchedEmp),
+      employeeName: matchedEmp?.name ? String(matchedEmp.name).trim() : undefined,
+      allowedRoute: matchedEmp?.allowedRoute ? String(matchedEmp.allowedRoute).trim() : undefined,
+      department: matchedEmp?.department ? String(matchedEmp.department).trim() : undefined,
+    };
+  };
 
-  const employeeName = details?.name ? String(details.name).trim() : (isAuthorized ? 'موظف مصرح' : 'غير مسجل بقائمة الإركاب');
-  const allowedRoute = details?.allowedRoute ? String(details.allowedRoute).trim() : (isAuthorized ? 'كافة المسارات المعتمدة' : 'غير مصرح');
+  const [currentEvaluated, upcomingEvaluated] = await Promise.all([
+    Promise.all(currentActiveLists.map((l) => evaluateList(l, 'active'))),
+    Promise.all(upcomingLists.map((l) => evaluateList(l, 'upcoming'))),
+  ]);
 
-  // Find the matched list or fallback to the first active list
-  const matchedList = (details?.listId ? activeLists.find(l => l.id === details.listId) : null) || activeLists[0];
-  const lastUpdated = matchedList.approvedAt || matchedList.uploadedAt;
+  const currentMatches = currentEvaluated.filter((m) => m.included);
+  const upcomingMatches = upcomingEvaluated.filter((m) => m.included);
+
+  let authorized = false;
+  let statusCode: VerificationStatusCode = 'NOT_AUTHORIZED';
+  let message = 'ليس لديه أمر إركاب موظف';
+  let denialReason: string | undefined;
+  let hasOverlapBanner = false;
+
+  const sortUpcoming = [...upcomingMatches].sort((a, b) =>
+    (a.startDate || '').localeCompare(b.startDate || '')
+  );
+
+  if (currentMatches.length > 0 && sortUpcoming.length > 0) {
+    // Case 2: Authorized in current AND upcoming lists
+    authorized = true;
+    statusCode = 'AUTHORIZED_CURRENT_AND_UPCOMING';
+    message = 'مصرح له الصعود بأمر إركاب';
+    hasOverlapBanner = true;
+  } else if (currentMatches.length > 0) {
+    // Case 1: Authorized in current list(s) only
+    authorized = true;
+    statusCode = 'AUTHORIZED_CURRENT';
+    message = 'مصرح له الصعود بأمر إركاب';
+    // Show banner if employee matched more than one currently active list (e.g. annual + monthly)
+    hasOverlapBanner = currentMatches.length > 1;
+  } else if (sortUpcoming.length > 0) {
+    // Case 3: In upcoming list ONLY -> Strictly NOT authorized today!
+    authorized = false;
+    statusCode = 'UPCOMING_ONLY';
+    message = 'ليس لديه أمر إركاب موظف';
+    hasOverlapBanner = true;
+
+    const firstUpcoming = sortUpcoming[0];
+    const upcomingPeriodText = firstUpcoming.periodLabel;
+    const upcomingStartText = isValidISODateString(firstUpcoming.startDate)
+      ? ` اعتباراً من ${formatISODateAr(firstUpcoming.startDate)}`
+      : '';
+
+    if (currentEvaluated.length > 0) {
+      const currentPeriodText = currentEvaluated.map((c) => c.periodLabel).join(' / ');
+      denialReason = `غير مضاف في قائمة ${currentPeriodText} الحالية، ويُسمح له بالسفر في ${upcomingPeriodText}${upcomingStartText}.`;
+    } else {
+      denialReason = `لا توجد قائمة سارية اليوم، والموظف مُدرج في قائمة ${upcomingPeriodText} ويُسمح له بالسفر${upcomingStartText}.`;
+    }
+  } else {
+    // Case 4: Not in any current or upcoming list (expired lists strictly excluded)
+    authorized = false;
+    statusCode = 'NOT_AUTHORIZED';
+    message = 'ليس لديه أمر إركاب موظف';
+  }
+
+  // Pick primary match for summary card & logging
+  const primaryMatch =
+    currentMatches[0] ||
+    currentEvaluated[0] ||
+    sortUpcoming[0] ||
+    upcomingEvaluated[0];
+
+  const primaryNameMatch = currentMatches.find((m) => m.employeeName) || sortUpcoming.find((m) => m.employeeName);
+  const primaryRouteMatch = currentMatches.find((m) => m.allowedRoute) || sortUpcoming.find((m) => m.allowedRoute);
+
+  const employeeName = primaryNameMatch?.employeeName
+    ? primaryNameMatch.employeeName
+    : authorized
+    ? 'موظف مصرح'
+    : statusCode === 'UPCOMING_ONLY'
+    ? 'مدرج في قائمة قادمة فقط'
+    : 'غير مسجل بقائمة الإركاب';
+
+  const allowedRoute = authorized
+    ? (primaryRouteMatch?.allowedRoute || 'كافة المسارات المعتمدة')
+    : statusCode === 'UPCOMING_ONLY'
+    ? 'غير مصرح حالياً (فترة قادمة)'
+    : 'غير مصرح';
+
+  const lastUpdated = primaryMatch?.approvedAt || inquiryTime;
+  const listTitle = primaryMatch?.listTitle || 'القائمة المعتمدة';
+  const listVersion = primaryMatch?.listVersion || 0;
+  const listId = primaryMatch?.listId || 'NONE';
 
   const result: VerificationResult = {
-    authorized: isAuthorized,
-    message: isAuthorized ? 'مصرح له الصعود بأمر إركاب' : 'ليس لديه أمر إركاب موظف',
-    lastUpdated: lastUpdated,
-    listTitle: matchedList.title,
-    listVersion: matchedList.versionNumber,
-    employeeNumber: employeeNumber,
-    employeeName: details?.name,
-    allowedRoute: details?.allowedRoute,
+    authorized,
+    statusCode,
+    message,
+    denialReason,
+    lastUpdated,
+    listTitle,
+    listVersion,
+    employeeNumber,
+    employeeName: primaryNameMatch?.employeeName,
+    allowedRoute: primaryRouteMatch?.allowedRoute,
     checkedAt: inquiryTime,
+    hasOverlapBanner,
+    currentMatches,
+    upcomingMatches: sortUpcoming,
+    currentListsEvaluated: currentEvaluated,
+    upcomingListsEvaluated: upcomingEvaluated,
   };
 
   // Record in centralized Firestore verification logs reliably across all browsers & devices
@@ -487,9 +630,13 @@ export async function verifyEmployeeTravel(employeeNumberRaw: string): Promise<V
       employeeNumber,
       employeeName,
       allowedRoute,
-      result: isAuthorized ? 'AUTHORIZED' : 'NOT_AUTHORIZED',
-      listId: matchedList.id,
-      listTitle: matchedList.title,
+      result: authorized ? 'AUTHORIZED' : 'NOT_AUTHORIZED',
+      listId,
+      listTitle: statusCode === 'AUTHORIZED_CURRENT_AND_UPCOMING'
+        ? `${currentMatches[0].listTitle} + ${sortUpcoming[0].listTitle}`
+        : statusCode === 'UPCOMING_ONLY'
+        ? `مُدرج في قادمة فقط: ${sortUpcoming[0].listTitle}`
+        : listTitle,
       checkedAt: inquiryTime,
       userAgent: clientInfo.fullUserAgent,
       deviceType: clientInfo.deviceType,
@@ -733,14 +880,16 @@ export async function createEmployeeList(
 
   const employeeNumbers = parsedEmployees.map(e => e.number);
 
-  const newList: EmployeeList = {
+  const inferredPeriod = inferListPeriodType(meta.startDate, meta.endDate, meta.periodType);
+  const newList: EmployeeList = cleanFirestoreData({
     ...meta,
     id: listId,
     versionNumber: nextVersion,
     createdAt: new Date().toISOString(),
     totalRecords: employeeNumbers.length,
     status: meta.status || 'uploaded',
-  };
+    periodType: meta.startDate && meta.endDate ? inferredPeriod : meta.periodType,
+  });
 
   // Store in LocalStorage synchronously
   const updatedLists = [newList, ...existingLists.filter(l => l.id !== listId)];
@@ -757,7 +906,7 @@ export async function createEmployeeList(
   // Sync to Firestore cloud database with chunking
   try {
     // 1. Save list metadata
-    await setDoc(doc(db, LISTS_COLLECTION, listId), newList);
+    await setDoc(doc(db, LISTS_COLLECTION, listId), cleanFirestoreData(newList));
 
     // 2. Chunk employees in batches of 800 items (~60KB per document, well below 1MB limit)
     const CHUNK_SIZE = 800;
@@ -900,6 +1049,63 @@ export async function archiveEmployeeList(listId: string, adminName: string): Pr
     entityType: 'employee_lists',
     entityId: listId,
     details: `تم أرشفة القائمة (${target.title}) يدوياً`,
+    createdAt: new Date().toISOString()
+  }).catch(() => {});
+}
+
+/**
+ * Updates the validity period (startDate, endDate, periodType) of an existing list.
+ */
+export async function updateEmployeeListPeriod(
+  listId: string,
+  period: { startDate: string; endDate: string; periodType: ListPeriodType },
+  adminName: string
+): Promise<void> {
+  if (!isValidISODateString(period.startDate) || !isValidISODateString(period.endDate)) {
+    throw new Error('يرجى إدخال تاريخ بداية ونهاية صالحين بصيغة YYYY-MM-DD.');
+  }
+  if (period.endDate < period.startDate) {
+    throw new Error('تاريخ نهاية الصلاحية يجب أن يكون بعد أو مساوياً لتاريخ البداية.');
+  }
+
+  const lists = await getAllEmployeeLists();
+  const target = lists.find(l => l.id === listId);
+  if (!target) {
+    throw new Error('القائمة المحددة غير موجودة.');
+  }
+
+  const updatedLists = lists.map(l =>
+    l.id === listId
+      ? {
+          ...l,
+          startDate: period.startDate,
+          endDate: period.endDate,
+          periodType: period.periodType,
+        }
+      : l
+  );
+
+  setLocal(LOCAL_KEY_LISTS, updatedLists);
+  flushMemoryCaches();
+  broadcastStorageChange('update_list_period', { listId, ...period });
+
+  try {
+    await updateDoc(doc(db, LISTS_COLLECTION, listId), {
+      startDate: period.startDate,
+      endDate: period.endDate,
+      periodType: period.periodType,
+    });
+  } catch (err) {
+    console.error('Firestore list period update error:', err);
+  }
+
+  await recordAuditLog({
+    adminId: 'current-admin',
+    adminName,
+    action: `تحديث فترة صلاحية القائمة #${target.versionNumber}`,
+    entityType: 'employee_lists',
+    entityId: listId,
+    details: `تم تعديل فترة صلاحية القائمة (${target.title}) إلى: من ${period.startDate} إلى ${period.endDate} (${period.periodType})`,
     createdAt: new Date().toISOString()
   }).catch(() => {});
 }
@@ -1293,7 +1499,9 @@ export function subscribeToEmployeeLists(
  */
 export async function getDashboardStats() {
   const lists = await getAllEmployeeLists();
-  const activeLists = lists.filter(l => l.status === 'active');
+  const todayStr = getTodayISODate();
+  const analysis = analyzeListsStatus(lists, todayStr);
+  const activeLists = analysis.activeLists;
   const activeList = activeLists[0] || null;
   const latestList = lists[0] || null;
   const logs = await getVerificationLogs();
@@ -1325,7 +1533,6 @@ export async function getDashboardStats() {
     (a, b) => new Date(b.latestAt).getTime() - new Date(a.latestAt).getTime()
   );
 
-  const todayStr = getTodayISODate();
   const todayLogs = logs.filter(l => isMatchingFilterDate(l.checkedAt, todayStr));
   const todayAuthorized = todayLogs.filter(l => l.result === 'AUTHORIZED').length;
   const todayNotAuthorized = todayLogs.filter(l => l.result === 'NOT_AUTHORIZED').length;
@@ -1333,6 +1540,9 @@ export async function getDashboardStats() {
   return {
     activeList,
     activeListsCount: activeLists.length,
+    upcomingListsCount: analysis.upcomingLists.length,
+    expiredListsCount: analysis.expiredLists.length,
+    duplicateListsCount: analysis.duplicateIds.size,
     latestList,
     totalLists: lists.length,
     activeEmployeesCount: totalActiveEmployees,

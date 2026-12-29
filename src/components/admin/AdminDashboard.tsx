@@ -19,16 +19,32 @@ import {
   CreditCard,
   Ticket,
   Search,
-  BarChart3
+  BarChart3,
+  AlertTriangle,
+  Lock,
+  Copy,
+  Trash2
 } from 'lucide-react';
-import { EmployeeList, VerificationLog } from '../../types';
-import { formatArabicDateTime } from '../../utils/date';
+import { AdminUser, EmployeeList, VerificationLog } from '../../types';
+import { formatArabicDateTime, getTodayISODate } from '../../utils/date';
+import {
+  analyzeListsStatus,
+  getPeriodTypeLabelAr,
+  isValidISODateString
+} from '../../utils/listValidity';
 import { parseUserAgentString } from '../../utils/device';
 import { generateSampleExcelTemplate } from '../../services/excel';
+import { deleteEmployeeList } from '../../services/db';
+import { canDeleteLists } from '../../services/auth';
+import { DeleteConfirmModal } from './DeleteConfirmModal';
 
 interface AdminDashboardProps {
   stats: {
     activeList: EmployeeList | null;
+    activeListsCount?: number;
+    upcomingListsCount?: number;
+    expiredListsCount?: number;
+    duplicateListsCount?: number;
     latestList: EmployeeList | null;
     totalLists: number;
     activeEmployeesCount: number;
@@ -41,6 +57,9 @@ interface AdminDashboardProps {
     recentLogs: VerificationLog[];
   };
   allLogs: VerificationLog[];
+  allLists: EmployeeList[];
+  currentAdmin: AdminUser;
+  onRefresh: () => void;
   onOpenUpload: () => void;
   onNavigateTab: (tab: string) => void;
 }
@@ -48,6 +67,9 @@ interface AdminDashboardProps {
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   stats,
   allLogs,
+  allLists,
+  currentAdmin,
+  onRefresh,
   onOpenUpload,
   onNavigateTab,
 }) => {
@@ -62,6 +84,33 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     tripSummary = [],
     recentLogs,
   } = stats;
+
+  const [listToDelete, setListToDelete] = useState<EmployeeList | null>(null);
+  const [isDeletingList, setIsDeletingList] = useState(false);
+
+  const todayRiyadh = getTodayISODate();
+  const listAnalysis = useMemo(
+    () => analyzeListsStatus(allLists, todayRiyadh),
+    [allLists, todayRiyadh]
+  );
+  const duplicateLists = useMemo(
+    () => allLists.filter((l) => listAnalysis.duplicateIds.has(l.id)),
+    [allLists, listAnalysis]
+  );
+
+  const handleConfirmDeleteList = async () => {
+    if (!listToDelete) return;
+    setIsDeletingList(true);
+    try {
+      await deleteEmployeeList(listToDelete.id, currentAdmin.name);
+      setListToDelete(null);
+      onRefresh();
+    } catch (err) {
+      console.error('Dashboard quick delete error:', err);
+    } finally {
+      setIsDeletingList(false);
+    }
+  };
 
   const [quickQuery, setQuickQuery] = useState('');
   const [quickTripFilter, setQuickTripFilter] = useState('ALL');
@@ -93,6 +142,128 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   return (
     <div className="space-y-6">
+      {/* Prominent Top Warning Banners: Expired & Duplicate Lists */}
+      {listAnalysis.expiredLists.length > 0 && (
+        <div
+          id="dashboard-expired-lists-alert"
+          role="alert"
+          className="p-4 sm:p-5 rounded-2xl bg-[#FEF3F2] border-2 border-[#FDA29B] text-[#800A1D] shadow-sm space-y-3"
+        >
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-[#C8102E] text-white flex items-center justify-center shrink-0">
+                <Lock className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-sm sm:text-base font-black text-[#5F0715]">
+                  تنبيه: توجد {listAnalysis.expiredLists.length} قائمة منتهية ومغلقة لم تُحذف بعد
+                </h3>
+                <p className="text-xs text-[#800A1D] mt-0.5 leading-relaxed">
+                  أُغلقت هذه القوائم تلقائياً بتوقيت الرياض ({todayRiyadh}) ولا تُستخدم للتحقق. يمكنك حذفها مباشرة دون التأثير على سجل التقارير.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigateTab('lists')}
+              className="text-xs font-black text-[#C8102E] hover:underline self-start sm:self-center cursor-pointer"
+            >
+              إدارة القوائم ←
+            </button>
+          </div>
+
+          <div className="flex flex-wrap gap-2">
+            {listAnalysis.expiredLists.map((list) => (
+              <div
+                key={list.id}
+                className="flex items-center gap-2 bg-white border border-[#FDA29B] rounded-xl px-3 py-2 text-xs"
+              >
+                <span className="font-black text-[#002B49]">{list.title}</span>
+                {list.endDate && (
+                  <span className="font-mono text-[10.5px] text-rose-700 dir-ltr">
+                    انتهت: {list.endDate}
+                  </span>
+                )}
+                {canDeleteLists(currentAdmin) && (
+                  <button
+                    type="button"
+                    onClick={() => setListToDelete(list)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#C8102E] hover:bg-[#9B0B23] text-white font-bold text-[11px] cursor-pointer"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                    <span>حذف</span>
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {duplicateLists.length > 0 && (
+        <div
+          id="dashboard-duplicate-lists-alert"
+          role="alert"
+          className="p-4 sm:p-5 rounded-2xl bg-amber-50 border-2 border-amber-400 text-amber-950 shadow-sm space-y-3"
+        >
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-amber-500 text-white flex items-center justify-center shrink-0">
+                <Copy className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-sm sm:text-base font-black text-amber-950">
+                  تنبيه تكرار: تم رصد {duplicateLists.length} قوائم مكررة لنفس الفترة الزمنية
+                </h3>
+                <p className="text-xs text-amber-900 mt-0.5 leading-relaxed">
+                  يُرجى مراجعة القوائم المتداخلة وإزالة النسخة المكررة (حذف القائمة لا يؤثر على التقارير). القوائم السنوية السارية لا تُحتسب كمكررة مع الشهرية.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigateTab('lists')}
+              className="text-xs font-black text-amber-900 hover:underline self-start sm:self-center cursor-pointer"
+            >
+              مراجعة القوائم ←
+            </button>
+          </div>
+
+          <div className="space-y-1.5">
+            {duplicateLists.map((list) => (
+              <div
+                key={list.id}
+                className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-white border border-amber-300 rounded-xl px-3.5 py-2 text-xs"
+              >
+                <div>
+                  <span className="font-black text-[#002B49]">{list.title}</span>
+                  {list.startDate && list.endDate && (
+                    <span className="mr-2 font-mono text-[11px] text-amber-800 dir-ltr">
+                      ({list.startDate} → {list.endDate})
+                    </span>
+                  )}
+                  {(listAnalysis.duplicateReasonsById[list.id] || [])[0] && (
+                    <div className="text-[10.5px] text-amber-800 mt-0.5">
+                      • {listAnalysis.duplicateReasonsById[list.id][0]}
+                    </div>
+                  )}
+                </div>
+                {canDeleteLists(currentAdmin) && (
+                  <button
+                    type="button"
+                    onClick={() => setListToDelete(list)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-bold text-[11px] cursor-pointer shrink-0 self-start sm:self-center"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                    <span>حذف المكررة</span>
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Top Banner / Welcome with SAR Colors */}
       <div className="bg-gradient-to-r from-[#002B49] to-[#001D33] rounded-3xl p-6 sm:p-7 text-white shadow-md flex flex-col md:flex-row items-start md:items-center justify-between gap-4 border-b-4 border-[#008269]">
         <div>
@@ -288,39 +459,73 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           </div>
         </div>
 
-        {activeList ? (
-          <div className="grid grid-cols-1 md:grid-cols-4 gap-4 mt-4 pt-2">
-            <div className="bg-[#F4F7F9] p-3.5 rounded-xl border border-slate-200">
-              <div className="text-[11px] font-bold text-slate-500">اسم الملف</div>
-              <div className="text-xs font-bold text-[#002B49] truncate mt-1 dir-ltr text-right">
-                {activeList.fileName}
-              </div>
-            </div>
-
-            <div className="bg-[#F4F7F9] p-3.5 rounded-xl border border-slate-200">
-              <div className="text-[11px] font-bold text-slate-500">تاريخ ووقت الرفع</div>
-              <div className="text-xs font-bold text-slate-700 mt-1">
-                {formatArabicDateTime(activeList.uploadedAt)}
-              </div>
-            </div>
-
-            <div className="bg-[#F4F7F9] p-3.5 rounded-xl border border-slate-200">
-              <div className="text-[11px] font-bold text-slate-500">تاريخ ووقت الاعتماد</div>
-              <div className="text-xs font-bold text-[#008269] mt-1">
-                {formatArabicDateTime(activeList.approvedAt)}
-              </div>
-            </div>
-
-            <div className="bg-[#F4F7F9] p-3.5 rounded-xl border border-slate-200">
-              <div className="text-[11px] font-bold text-slate-500">المعتمد بواسطة</div>
-              <div className="text-xs font-bold text-[#002B49] mt-1">
-                {activeList.approvedBy || activeList.uploadedBy}
-              </div>
-            </div>
+        {listAnalysis.activeLists.length > 0 || listAnalysis.upcomingLists.length > 0 ? (
+          <div className="space-y-3 mt-4">
+            {[...listAnalysis.activeLists, ...listAnalysis.upcomingLists].map((l) => {
+              const st = listAnalysis.stateById[l.id];
+              const isDup = listAnalysis.duplicateIds.has(l.id);
+              return (
+                <div
+                  key={l.id}
+                  className={`p-3.5 rounded-xl border flex flex-col md:flex-row md:items-center justify-between gap-3 ${
+                    isDup
+                      ? 'bg-amber-50/70 border-amber-300'
+                      : st === 'upcoming'
+                      ? 'bg-blue-50/60 border-blue-200'
+                      : 'bg-[#F4F7F9] border-slate-200'
+                  }`}
+                >
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="text-sm font-black text-[#002B49]">{l.title}</span>
+                      {st === 'active' && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#008269]/15 text-[#008269] font-black text-[10.5px] border border-[#008269]/30">
+                          سارية (Active)
+                        </span>
+                      )}
+                      {st === 'upcoming' && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-blue-100 text-blue-800 font-black text-[10.5px] border border-blue-200">
+                          قادمة (Upcoming)
+                        </span>
+                      )}
+                      {isDup && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-200 text-amber-950 font-black text-[10.5px] border border-amber-400">
+                          مكررة (Duplicate)
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[11px] text-slate-500 flex flex-wrap items-center gap-x-3 gap-y-0.5">
+                      <span className="font-bold text-[#002B49]">{getPeriodTypeLabelAr(l.periodType)}</span>
+                      {isValidISODateString(l.startDate) && isValidISODateString(l.endDate) && (
+                        <span className="font-mono font-bold text-[#008269] dir-ltr">
+                          {l.startDate} → {l.endDate}
+                        </span>
+                      )}
+                      <span>اعتماد: {formatArabicDateTime(l.approvedAt || l.uploadedAt)}</span>
+                      <span>الموظفون: <strong className="font-mono">{l.totalRecords.toLocaleString('ar-SA')}</strong></span>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {isDup && canDeleteLists(currentAdmin) && (
+                      <button
+                        type="button"
+                        onClick={() => setListToDelete(l)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold cursor-pointer"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        <span>حذف المكررة</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
           </div>
         ) : (
           <div className="p-6 text-center text-slate-500 text-xs">
-            لا توجد قائمة نشطة حالياً. يرجى رفع قائمة جديدة واعتمادها.
+            {activeList
+              ? activeList.title
+              : 'لا توجد قوائم سارية حالياً. يرجى رفع قائمة جديدة وتحديد فترة صلاحيتها.'}
           </div>
         )}
       </div>
@@ -469,6 +674,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           </table>
         </div>
       </div>
+
+      {/* Quick Delete Confirm Modal for Expired / Duplicate Lists */}
+      <DeleteConfirmModal
+        isOpen={Boolean(listToDelete)}
+        list={listToDelete}
+        onClose={() => {
+          if (!isDeletingList) setListToDelete(null);
+        }}
+        onConfirm={handleConfirmDeleteList}
+        isLoading={isDeletingList}
+      />
     </div>
   );
 };

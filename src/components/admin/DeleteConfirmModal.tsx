@@ -100,8 +100,11 @@ export const DeleteConfirmModal: React.FC<DeleteConfirmModalProps> = ({
         </div>
 
         {/* Confirmation Question */}
-        <p className="text-xs sm:text-sm text-slate-600 mb-6 font-medium">
-          هل أنت متأكد من رغبتك في إزالة هذه القائمة وجميع بيانات موظفيها وسجلاتها نهائياً من قاعدة البيانات؟
+        <p className="text-xs sm:text-sm text-slate-600 mb-6 font-medium leading-relaxed">
+          هل أنت متأكد من رغبتك في إزالة هذه القائمة وجميع بيانات موظفيها نهائياً؟
+          <strong className="block mt-1 text-[#008269]">
+            ✓ ملاحظة: سجلات الإركاب الموثقة (الهوية ورقم الرحلة) والتقارير السابقة تبقى محفوظة بالكامل ولن تتأثر بالحذف.
+          </strong>
         </p>
 
         {/* Action Buttons */}

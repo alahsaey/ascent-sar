@@ -53,6 +53,10 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
   // Data states
   const [stats, setStats] = useState<{
     activeList: EmployeeList | null;
+    activeListsCount?: number;
+    upcomingListsCount?: number;
+    expiredListsCount?: number;
+    duplicateListsCount?: number;
     latestList: EmployeeList | null;
     totalLists: number;
     activeEmployeesCount: number;
@@ -313,6 +317,9 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
               <AdminDashboard
                 stats={stats}
                 allLogs={logs}
+                allLists={lists}
+                currentAdmin={currentAdmin}
+                onRefresh={() => loadAllData(true)}
                 onOpenUpload={() => setIsUploadModalOpen(true)}
                 onNavigateTab={(t: any) => setActiveTab(t)}
               />
@@ -362,6 +369,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
         onClose={() => setIsUploadModalOpen(false)}
         onListCreated={loadAllData}
         currentAdmin={currentAdmin}
+        existingLists={lists}
       />
     </div>
   );

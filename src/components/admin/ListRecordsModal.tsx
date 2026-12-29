@@ -16,6 +16,7 @@ import {
 import { EmployeeList, ParsedEmployeeItem, AdminUser } from '../../types';
 import { getListEmployees } from '../../services/db';
 import { formatArabicDateTime } from '../../utils/date';
+import { getListValidityState, getPeriodTypeLabelAr, isValidISODateString } from '../../utils/listValidity';
 import { canApproveLists, canDeleteLists } from '../../services/auth';
 
 interface ListRecordsModalProps {
@@ -74,6 +75,7 @@ export const ListRecordsModal: React.FC<ListRecordsModalProps> = ({
 
   const isActive = list.status === 'active';
   const isArchived = list.status === 'archived';
+  const validityState = getListValidityState(list);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#002B49]/70 backdrop-blur-xs animate-in fade-in duration-150">
@@ -95,10 +97,20 @@ export const ListRecordsModal: React.FC<ListRecordsModalProps> = ({
                 <span className="text-xs px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-700 font-mono font-bold">
                   #{list.versionNumber}
                 </span>
-                {isActive && (
+                {validityState === 'active' && (
                   <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#008269]/15 text-[#008269] font-black text-xs border border-[#008269]/30">
                     <span className="w-2 h-2 rounded-full bg-[#008269] animate-pulse" />
-                    <span>نشطة ومعتمدة</span>
+                    <span>سارية (Active)</span>
+                  </span>
+                )}
+                {validityState === 'upcoming' && (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-blue-100 text-blue-800 font-black text-xs border border-blue-200">
+                    <span>قادمة (Upcoming)</span>
+                  </span>
+                )}
+                {validityState === 'expired' && (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-rose-100 text-rose-800 font-black text-xs border border-rose-300">
+                    <span>منتهية ومغلقة (Expired/Locked)</span>
                   </span>
                 )}
                 {isArchived && (
@@ -106,14 +118,23 @@ export const ListRecordsModal: React.FC<ListRecordsModalProps> = ({
                     <span>مؤرشفة</span>
                   </span>
                 )}
-                {list.status === 'uploaded' && (
+                {validityState === 'draft' && (
                   <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-800 font-semibold text-xs border border-amber-200">
-                    <span>مرفوعة (بانتظار الاعتماد)</span>
+                    <span>مرفوعة (بانتظار التفعيل)</span>
                   </span>
                 )}
               </div>
-              <div className="flex items-center gap-4 text-xs text-slate-500 mt-1">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500 mt-1">
                 <span className="font-mono dir-ltr">{list.fileName}</span>
+                {isValidISODateString(list.startDate) && isValidISODateString(list.endDate) && (
+                  <>
+                    <span>•</span>
+                    <span className="text-[#002B49] font-bold">
+                      {getPeriodTypeLabelAr(list.periodType)}:{' '}
+                      <span className="font-mono dir-ltr">{list.startDate} → {list.endDate}</span>
+                    </span>
+                  </>
+                )}
                 <span>•</span>
                 <span>تاريخ الرفع: {formatArabicDateTime(list.uploadedAt)}</span>
                 {list.approvedBy && (

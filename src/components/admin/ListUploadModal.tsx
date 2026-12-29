@@ -17,7 +17,8 @@ import {
   Eye,
   Search,
   Copy,
-  Layers
+  Layers,
+  Calendar
 } from 'lucide-react';
 import {
   parseEmployeeFile,
@@ -26,13 +27,23 @@ import {
   generateSampleCsvTemplate
 } from '../../services/excel';
 import { createEmployeeList, approveEmployeeList } from '../../services/db';
-import { ExcelImportSummary, AdminUser } from '../../types';
+import { ExcelImportSummary, AdminUser, EmployeeList, ListPeriodType } from '../../types';
+import { getTodayISODate } from '../../utils/date';
+import {
+  findUploadDuplicateConflicts,
+  getMonthDateRange,
+  getPeriodTypeLabelAr,
+  getYearDateRange,
+  inferListPeriodType,
+  isValidISODateString
+} from '../../utils/listValidity';
 
 interface ListUploadModalProps {
   isOpen: boolean;
   onClose: () => void;
   onListCreated: () => void;
   currentAdmin: AdminUser;
+  existingLists?: EmployeeList[];
 }
 
 export const ListUploadModal: React.FC<ListUploadModalProps> = ({
@@ -40,6 +51,7 @@ export const ListUploadModal: React.FC<ListUploadModalProps> = ({
   onClose,
   onListCreated,
   currentAdmin,
+  existingLists = [],
 }) => {
   const [file, setFile] = useState<File | null>(null);
   const [parsing, setParsing] = useState(false);
@@ -56,9 +68,18 @@ export const ListUploadModal: React.FC<ListUploadModalProps> = ({
   const [previewSearch, setPreviewSearch] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
+  const todayRiyadh = getTodayISODate();
+  const defaultMonth = getMonthDateRange(todayRiyadh, 0);
+  const nextMonth = getMonthDateRange(todayRiyadh, 1);
+  const currentYearNum = Number(todayRiyadh.slice(0, 4)) || new Date().getFullYear();
+  const currentYearRange = getYearDateRange(currentYearNum);
+
   const [listTitle, setListTitle] = useState('');
   const [notes, setNotes] = useState('');
-  const [archiveOtherActiveLists, setArchiveOtherActiveLists] = useState(true);
+  const [periodType, setPeriodType] = useState<ListPeriodType>('monthly');
+  const [startDate, setStartDate] = useState<string>(defaultMonth.startDate);
+  const [endDate, setEndDate] = useState<string>(defaultMonth.endDate);
+  const [archiveOtherActiveLists, setArchiveOtherActiveLists] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [step, setStep] = useState<'select' | 'preview'>('select');
@@ -170,6 +191,16 @@ export const ListUploadModal: React.FC<ListUploadModalProps> = ({
       return;
     }
 
+    if (!isValidISODateString(startDate) || !isValidISODateString(endDate)) {
+      setError('يرجى تحديد تاريخ بداية الصلاحية وتاريخ نهايتها بشكل صحيح.');
+      return;
+    }
+
+    if (endDate < startDate) {
+      setError('تاريخ نهاية الصلاحية يجب أن يكون مساوياً لتاريخ البداية أو بعده.');
+      return;
+    }
+
     if (summary.validEmployees.length === 0) {
       setError('لا توجد بيانات موظفين صالحة للاستيراد. يرجى ضبط الأعمدة وصف البداية.');
       return;
@@ -179,6 +210,7 @@ export const ListUploadModal: React.FC<ListUploadModalProps> = ({
     setError(null);
 
     try {
+      const effectivePeriodType = inferListPeriodType(startDate, endDate, periodType);
       const newList = await createEmployeeList(
         {
           title: listTitle.trim(),
@@ -189,6 +221,9 @@ export const ListUploadModal: React.FC<ListUploadModalProps> = ({
           uploadedAt: new Date().toISOString(),
           status: 'uploaded',
           totalRecords: summary.validEmployees.length,
+          startDate,
+          endDate,
+          periodType: effectivePeriodType,
         },
         summary.validEmployees
       );
@@ -198,6 +233,7 @@ export const ListUploadModal: React.FC<ListUploadModalProps> = ({
       }
 
       onListCreated();
+      resetAll();
       onClose();
     } catch (err: any) {
       setError(err.message || 'حدث خطأ أثناء حفظ القائمة');
@@ -213,10 +249,24 @@ export const ListUploadModal: React.FC<ListUploadModalProps> = ({
     setStep('select');
     setListTitle('');
     setNotes('');
+    setPeriodType('monthly');
+    setStartDate(defaultMonth.startDate);
+    setEndDate(defaultMonth.endDate);
+    setArchiveOtherActiveLists(false);
     setShowColumnTuner(false);
     setActiveTab('valid');
     setPreviewSearch('');
   };
+
+  const uploadDuplicateConflicts =
+    isValidISODateString(startDate) && isValidISODateString(endDate) && endDate >= startDate && !archiveOtherActiveLists
+      ? findUploadDuplicateConflicts(
+          { startDate, endDate, periodType },
+          existingLists,
+          undefined,
+          todayRiyadh
+        )
+      : [];
 
   const filteredValidEmployees = summary
     ? summary.validEmployees.filter((emp) => {
@@ -836,7 +886,7 @@ export const ListUploadModal: React.FC<ListUploadModalProps> = ({
                   )}
                 </div>
 
-                {/* Form fields: Title and Notes */}
+                {/* Form fields: Title, Validity Period & Notes */}
                 <div className="space-y-3 pt-1">
                   <div>
                     <label className="block text-xs font-bold text-[#002B49] mb-1">
@@ -846,9 +896,137 @@ export const ListUploadModal: React.FC<ListUploadModalProps> = ({
                       type="text"
                       value={listTitle}
                       onChange={(e) => setListTitle(e.target.value)}
-                      placeholder="مثال: قائمة سائقي قطارات الركاب - الشرق والغرب (سار)"
+                      placeholder="مثال: قائمة أوامر الإركاب - ديسمبر 2026 أو القائمة السنوية 2026"
                       className="w-full h-10 px-3 text-sm bg-[#F4F7F9] border border-slate-300 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#008269]/20 focus:border-[#008269]"
                     />
+                  </div>
+
+                  {/* Flexible Validity Period Selector (Monthly / Multi-Month / Annual) */}
+                  <div className="bg-[#F4F7F9] border border-slate-200 rounded-2xl p-4 space-y-3">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 text-xs font-black text-[#002B49]">
+                        <Calendar className="w-4 h-4 text-[#008269]" />
+                        <span>فترة صلاحية القائمة (بتوقيت الرياض Asia/Riyadh)</span>
+                        <span className="text-rose-500">*</span>
+                      </div>
+
+                      {/* Quick Presets */}
+                      <div className="flex flex-wrap items-center gap-1.5 text-[10.5px]">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPeriodType('monthly');
+                            setStartDate(defaultMonth.startDate);
+                            setEndDate(defaultMonth.endDate);
+                          }}
+                          className="px-2 py-1 rounded-lg bg-white hover:bg-[#E8F8F4] text-[#002B49] border border-slate-300 font-bold cursor-pointer"
+                        >
+                          {defaultMonth.label}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPeriodType('monthly');
+                            setStartDate(nextMonth.startDate);
+                            setEndDate(nextMonth.endDate);
+                          }}
+                          className="px-2 py-1 rounded-lg bg-white hover:bg-blue-50 text-blue-800 border border-slate-300 font-bold cursor-pointer"
+                        >
+                          {nextMonth.label}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPeriodType('annual');
+                            setStartDate(currentYearRange.startDate);
+                            setEndDate(currentYearRange.endDate);
+                          }}
+                          className="px-2 py-1 rounded-lg bg-white hover:bg-amber-50 text-[#7E5B27] border border-slate-300 font-bold cursor-pointer"
+                        >
+                          {currentYearRange.label}
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Period Type Toggle */}
+                    <div className="grid grid-cols-3 gap-2 text-xs">
+                      {(['monthly', 'multi_month', 'annual'] as ListPeriodType[]).map((type) => (
+                        <button
+                          key={type}
+                          type="button"
+                          onClick={() => setPeriodType(type)}
+                          className={`py-2 px-3 rounded-xl font-bold border transition-all cursor-pointer ${
+                            periodType === type
+                              ? 'bg-[#002B49] text-white border-[#002B49] shadow-2xs'
+                              : 'bg-white text-slate-600 border-slate-300 hover:border-[#008269]'
+                          }`}
+                        >
+                          {getPeriodTypeLabelAr(type)}
+                        </button>
+                      ))}
+                    </div>
+
+                    {/* startDate & endDate inputs */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                      <div>
+                        <label htmlFor="input-list-start-date" className="block font-bold text-[#002B49] mb-1">
+                          تاريخ بداية الصلاحية (start_date) <span className="text-rose-500">*</span>
+                        </label>
+                        <input
+                          id="input-list-start-date"
+                          type="date"
+                          value={startDate}
+                          onChange={(e) => {
+                            setStartDate(e.target.value);
+                            if (error) setError(null);
+                          }}
+                          className="w-full h-10 px-3 bg-white border border-slate-300 rounded-xl font-mono font-bold text-[#002B49] focus:outline-none focus:ring-2 focus:ring-[#008269]/20 focus:border-[#008269]"
+                        />
+                      </div>
+
+                      <div>
+                        <label htmlFor="input-list-end-date" className="block font-bold text-[#002B49] mb-1">
+                          تاريخ نهاية الصلاحية (end_date) <span className="text-rose-500">*</span>
+                        </label>
+                        <input
+                          id="input-list-end-date"
+                          type="date"
+                          value={endDate}
+                          min={startDate || undefined}
+                          onChange={(e) => {
+                            setEndDate(e.target.value);
+                            if (error) setError(null);
+                          }}
+                          className="w-full h-10 px-3 bg-white border border-slate-300 rounded-xl font-mono font-bold text-[#002B49] focus:outline-none focus:ring-2 focus:ring-[#008269]/20 focus:border-[#008269]"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Real-time Duplicate/Overlap Conflict Alert */}
+                    {uploadDuplicateConflicts.length > 0 && (
+                      <div className="p-3 rounded-xl bg-amber-50 border-2 border-amber-400 text-amber-950 text-xs flex items-start gap-2.5">
+                        <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                        <div className="space-y-1">
+                          <div className="font-black">
+                            تنبيه تضارب/تكرار: الفترة المحددة تتداخل مع {uploadDuplicateConflicts.length} قائمة نشطة من نفس النوع!
+                          </div>
+                          <ul className="list-disc pr-4 text-[11px] space-y-0.5 font-semibold text-amber-900">
+                            {uploadDuplicateConflicts.map((c) => (
+                              <li key={c.id}>
+                                {c.title} ({c.startDate} → {c.endDate} — {getPeriodTypeLabelAr(c.periodType)})
+                              </li>
+                            ))}
+                          </ul>
+                          <p className="text-[11px] text-amber-800">
+                            يُمكنك تعديل التواريخ لمنع التكرار، أو تفعيل خيار «استبدال وأرشفة القوائم السابقة»، أو متابعة الرفع وستُوسَم كـ «مكررة» في لوحة الإدارة. (القوائم السنوية السارية لا تُعتبر مكررة مع الشهرية.)
+                          </p>
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="text-[11px] text-slate-500 leading-relaxed">
+                      • القوائم السنوية والمتعددة الشهور تعمل بالتوازي مع القوائم الشهرية دون تضارب. تُقفل أي قائمة تلقائياً فور تجاوز تاريخ <strong className="font-mono">end_date</strong> بتوقيت الرياض.
+                    </div>
                   </div>
 
                   <div>
@@ -874,9 +1052,9 @@ export const ListUploadModal: React.FC<ListUploadModalProps> = ({
                       className="mt-0.5 rounded text-[#008269] focus:ring-[#008269] cursor-pointer"
                     />
                     <label htmlFor="chk-archive-other" className="text-xs text-[#002B49] cursor-pointer">
-                      <span className="font-bold block">استبدال وأرشفة القوائم النشطة السابقة فوراً</span>
+                      <span className="font-bold block">استبدال وأرشفة جميع القوائم النشطة السابقة فوراً</span>
                       <span className="text-slate-500 text-[11px] block mt-0.5">
-                        عند التفعيل، يتم أرشفة القوائم القديمة فوراً والاعتماد الحصري على هذه القائمة الجديدة لمنع أي تداخل.
+                        اتركه غير مُفعّل لإبقاء القوائم السنوية أو قوائم الفترات الأخرى سارية بالتوازي (مثلاً ديسمبر + يناير أو سنوية + شهرية).
                       </span>
                     </label>
                   </div>

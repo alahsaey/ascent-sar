@@ -30,6 +30,12 @@ import {
 } from '../../services/db';
 import { VerificationResult, EmployeeList } from '../../types';
 import { formatArabicDateTime, formatArabicDateTimeWithSeconds } from '../../utils/date';
+import {
+  formatISODateAr,
+  getListValidityState,
+  getPeriodTypeLabelAr,
+  isValidISODateString
+} from '../../utils/listValidity';
 import { SarLogo } from '../SarLogo';
 
 interface VerificationPageProps {
@@ -81,9 +87,9 @@ export const VerificationPage: React.FC<VerificationPageProps> = ({
     
     refreshActiveList();
 
-    // 1. Real-time Firestore lists subscription
+    // 1. Real-time Firestore lists subscription (strictly ignore expired & upcoming lists)
     const unsubLists = subscribeToEmployeeLists((lists) => {
-      const active = lists.find(l => l.status === 'active') || null;
+      const active = lists.find(l => getListValidityState(l) === 'active') || null;
       setActiveList(active);
     });
 
@@ -388,9 +394,20 @@ export const VerificationPage: React.FC<VerificationPageProps> = ({
                     </h3>
 
                     {/* Subtext */}
-                    <p className="text-xs sm:text-sm font-bold text-[#006B56] mb-5 max-w-sm mx-auto leading-relaxed">
+                    <p className="text-xs sm:text-sm font-bold text-[#006B56] mb-4 max-w-sm mx-auto leading-relaxed">
                       تم العثور على الرقم الوظيفي ومطابقته في قائمة المصرح لهم بالصعود بأمر إركاب المعتمدة لدى سار.
                     </p>
+
+                    {/* Dual Authorization Prominent Badge (Case 2: Current + Upcoming) */}
+                    {result.statusCode === 'AUTHORIZED_CURRENT_AND_UPCOMING' && (
+                      <div
+                        id="badge-dual-authorized"
+                        className="mb-5 inline-flex items-center justify-center gap-2 px-4 py-2 rounded-full bg-[#002B49] text-white text-xs sm:text-sm font-black border-2 border-[#D0A85C] shadow-xs"
+                      >
+                        <Sparkles className="w-4 h-4 text-[#D0A85C] shrink-0" />
+                        <span>مصرح له في كلا القائمتين (الحالية والقادمة)</span>
+                      </div>
+                    )}
 
                     {/* Prominent Employee Details Box */}
                     <div className="bg-white border border-[#8EDECB] rounded-2xl p-4 sm:p-5 mb-4 shadow-2xs text-right space-y-3.5">
@@ -652,16 +669,118 @@ export const VerificationPage: React.FC<VerificationPageProps> = ({
                     {/* Subtle divider */}
                     <div className="w-24 h-px bg-[#008269]/25 mx-auto mb-3" />
 
-                    {/* Footer - Date of Latest Approved List */}
-                    <div className="text-xs font-medium text-[#005443] flex flex-col items-center justify-center gap-1">
-                      <span className="text-slate-600 font-semibold flex items-center gap-1">
-                        <Calendar className="w-3.5 h-3.5 text-slate-500" />
-                        <span>تاريخ اعتماد القائمة الحالية:</span>
-                      </span>
-                      <span className="font-bold text-[#002B49] text-xs font-mono dir-ltr">
-                        {checkedAtFormatted}
-                      </span>
-                    </div>
+                    {/* Overlap / Multi-List Banner OR Single List Approval Date (Placed below Confirm & Submit and above Check Another) */}
+                    {result.hasOverlapBanner &&
+                    ((result.currentMatches && result.currentMatches.length > 0) ||
+                      (result.upcomingMatches && result.upcomingMatches.length > 0)) ? (
+                      <div
+                        id="overlap-lists-banner-authorized"
+                        className="bg-white border-2 border-[#008269]/40 rounded-2xl p-4 text-right shadow-2xs space-y-3"
+                      >
+                        <div className="flex items-center justify-between gap-2 flex-wrap border-b border-[#E8F8F4] pb-2.5">
+                          <div className="flex items-center gap-1.5 text-xs font-black text-[#002B49]">
+                            <Calendar className="w-4 h-4 text-[#008269] shrink-0" />
+                            <span>
+                              {result.statusCode === 'AUTHORIZED_CURRENT_AND_UPCOMING'
+                                ? 'تفاصيل القوائم المعتمدة (الحالية والقادمة)'
+                                : 'تفاصيل القوائم السارية المطابقة'}
+                            </span>
+                          </div>
+                          {result.statusCode === 'AUTHORIZED_CURRENT_AND_UPCOMING' && (
+                            <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-[#D0A85C]/20 text-[#7E5B27] border border-[#D0A85C]/50">
+                              مصرح في كلا القائمتين
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="space-y-2.5">
+                          {/* Current Active Lists */}
+                          {(result.currentMatches || []).map((m) => (
+                            <div
+                              key={m.listId}
+                              className="p-3 rounded-xl bg-[#E8F8F4]/70 border border-[#8EDECB] space-y-1.5"
+                            >
+                              <div className="flex items-center justify-between gap-2 flex-wrap">
+                                <span className="inline-flex items-center gap-1 text-[11px] font-black text-[#005443]">
+                                  <CheckCircle2 className="w-3.5 h-3.5 text-[#008269] shrink-0" />
+                                  <span>القائمة السارية حالياً: مضاف ✅</span>
+                                </span>
+                                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-white text-[#008269] border border-[#8EDECB]">
+                                  {getPeriodTypeLabelAr(m.periodType)}
+                                </span>
+                              </div>
+                              <div className="text-xs font-black text-[#002B49]">
+                                {m.listTitle}
+                              </div>
+                              <div className="text-[11px] text-slate-600 flex flex-col gap-0.5">
+                                {isValidISODateString(m.startDate) && isValidISODateString(m.endDate) ? (
+                                  <span>
+                                    نطاق الصلاحية:{' '}
+                                    <strong className="font-mono dir-ltr text-[#002B49]">
+                                      {m.startDate} → {m.endDate}
+                                    </strong>
+                                  </span>
+                                ) : (
+                                  <span>النطاق: <strong>{m.periodLabel}</strong></span>
+                                )}
+                                <span>
+                                  تاريخ الاعتماد:{' '}
+                                  <strong className="font-mono text-[#005443]">
+                                    {formatArabicDateTime(m.approvedAt)}
+                                  </strong>
+                                </span>
+                              </div>
+                            </div>
+                          ))}
+
+                          {/* Upcoming Lists */}
+                          {(result.upcomingMatches || []).map((m) => (
+                            <div
+                              key={m.listId}
+                              className="p-3 rounded-xl bg-[#EFF6FF] border border-[#BFDBFE] space-y-1.5"
+                            >
+                              <div className="flex items-center justify-between gap-2 flex-wrap">
+                                <span className="inline-flex items-center gap-1 text-[11px] font-black text-blue-900">
+                                  <Calendar className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                                  <span>القائمة القادمة: مضاف ✅</span>
+                                </span>
+                                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-white text-blue-700 border border-blue-200">
+                                  {getPeriodTypeLabelAr(m.periodType)} • قادمة
+                                </span>
+                              </div>
+                              <div className="text-xs font-black text-[#002B49]">
+                                {m.listTitle}
+                              </div>
+                              <div className="text-[11px] text-slate-600 flex flex-col gap-0.5">
+                                {isValidISODateString(m.startDate) && (
+                                  <span className="text-blue-800 font-bold">
+                                    يُسمح بالسفر اعتباراً من: {formatISODateAr(m.startDate)}
+                                    {isValidISODateString(m.endDate) ? ` حتى ${formatISODateAr(m.endDate)}` : ''}
+                                  </span>
+                                )}
+                                <span>
+                                  تاريخ الاعتماد:{' '}
+                                  <strong className="font-mono text-blue-900">
+                                    {formatArabicDateTime(m.approvedAt)}
+                                  </strong>
+                                </span>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    ) : (
+                      /* Single List: Keep original approval date footer */
+                      <div className="text-xs font-medium text-[#005443] flex flex-col items-center justify-center gap-1">
+                        <span className="text-slate-600 font-semibold flex items-center gap-1">
+                          <Calendar className="w-3.5 h-3.5 text-slate-500" />
+                          <span>تاريخ اعتماد القائمة الحالية:</span>
+                        </span>
+                        <span className="font-bold text-[#002B49] text-xs font-mono dir-ltr">
+                          {checkedAtFormatted}
+                        </span>
+                      </div>
+                    )}
 
                     {/* Action to check another */}
                     <div className="mt-5 pt-4 border-t border-[#008269]/20">
@@ -690,10 +809,20 @@ export const VerificationPage: React.FC<VerificationPageProps> = ({
                       ليس لديه أمر إركاب موظف
                     </h3>
 
-                    {/* Subtext */}
-                    <p className="text-xs sm:text-sm font-bold text-[#800A1D] mb-5 max-w-sm mx-auto leading-relaxed">
-                      لم يتم العثور على الرقم الوظيفي في القائمة المعتمدة؛ ليس لديه أمر إركاب موظف حالياً.
-                    </p>
+                    {/* Subtext / Explicit Upcoming-Only Denial Reason */}
+                    {result.statusCode === 'UPCOMING_ONLY' && result.denialReason ? (
+                      <div
+                        id="upcoming-only-denial-reason"
+                        className="mb-5 p-3.5 rounded-xl bg-white border-2 border-[#FDA29B] text-[#800A1D] text-xs sm:text-sm font-black leading-relaxed text-right flex items-start gap-2.5"
+                      >
+                        <AlertTriangle className="w-5 h-5 text-[#C8102E] shrink-0 mt-0.5" />
+                        <span>{result.denialReason}</span>
+                      </div>
+                    ) : (
+                      <p className="text-xs sm:text-sm font-bold text-[#800A1D] mb-5 max-w-sm mx-auto leading-relaxed">
+                        لم يتم العثور على الرقم الوظيفي في القائمة المعتمدة السارية اليوم؛ ليس لديه أمر إركاب موظف حالياً.
+                      </p>
+                    )}
 
                     {/* Employee Number Box */}
                     <div className="bg-white border border-[#FECDCA] rounded-xl p-3.5 mb-4 shadow-2xs text-right">
@@ -721,23 +850,107 @@ export const VerificationPage: React.FC<VerificationPageProps> = ({
                           <AlertTriangle className="w-3.5 h-3.5 text-[#C8102E]" />
                           <span>حالة التدقيق:</span>
                         </span>
-                        <span className="font-bold text-[#800A1D]">استعلام لحظي - غير مصرح</span>
+                        <span className="font-bold text-[#800A1D]">
+                          {result.statusCode === 'UPCOMING_ONLY'
+                            ? 'غير مصرح اليوم (مُدرج في قائمة قادمة)'
+                            : 'استعلام لحظي - غير مصرح'}
+                        </span>
                       </div>
                     </div>
 
                     {/* Subtle divider */}
                     <div className="w-24 h-px bg-[#FDA29B]/60 mx-auto mb-3" />
 
-                    {/* Footer - Date of Latest Approved List */}
-                    <div className="text-xs font-medium text-slate-600 flex flex-col items-center justify-center gap-1">
-                      <span className="flex items-center gap-1">
-                        <Calendar className="w-3.5 h-3.5 text-slate-400" />
-                        <span>تاريخ اعتماد القائمة الحالية:</span>
-                      </span>
-                      <span className="font-bold text-[#002B49] text-xs font-mono dir-ltr">
-                        {checkedAtFormatted}
-                      </span>
-                    </div>
+                    {/* Overlap Comparison Banner for Upcoming-Only Case (Case 3) */}
+                    {result.statusCode === 'UPCOMING_ONLY' ? (
+                      <div
+                        id="overlap-lists-banner-upcoming-only"
+                        className="bg-white border-2 border-[#FDA29B] rounded-2xl p-4 text-right shadow-2xs space-y-2.5"
+                      >
+                        <div className="flex items-center gap-1.5 text-xs font-black text-[#002B49] border-b border-slate-100 pb-2">
+                          <Calendar className="w-4 h-4 text-[#C8102E] shrink-0" />
+                          <span>مقارنة حالة الموظف في القوائم</span>
+                        </div>
+
+                        {/* Current Lists (NOT included ❌) */}
+                        {(result.currentListsEvaluated && result.currentListsEvaluated.length > 0) ? (
+                          result.currentListsEvaluated.map((c) => (
+                            <div
+                              key={c.listId}
+                              className="p-3 rounded-xl bg-[#FEF3F2] border border-[#FDA29B] space-y-1"
+                            >
+                              <div className="flex items-center justify-between gap-2 flex-wrap">
+                                <span className="inline-flex items-center gap-1 text-[11px] font-black text-[#800A1D]">
+                                  <XCircle className="w-3.5 h-3.5 text-[#C8102E] shrink-0" />
+                                  <span>القائمة السارية حالياً: غير مضاف ❌</span>
+                                </span>
+                                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-white text-[#C8102E] border border-[#FDA29B]">
+                                  {getPeriodTypeLabelAr(c.periodType)}
+                                </span>
+                              </div>
+                              <div className="text-xs font-black text-[#002B49]">{c.listTitle}</div>
+                              <div className="text-[11px] text-slate-600 flex flex-col gap-0.5">
+                                {isValidISODateString(c.startDate) && isValidISODateString(c.endDate) ? (
+                                  <span>
+                                    النطاق: <strong className="font-mono dir-ltr">{c.startDate} → {c.endDate}</strong>
+                                  </span>
+                                ) : (
+                                  <span>النطاق: <strong>{c.periodLabel}</strong></span>
+                                )}
+                                <span>
+                                  تاريخ الاعتماد: <strong className="font-mono">{formatArabicDateTime(c.approvedAt)}</strong>
+                                </span>
+                              </div>
+                            </div>
+                          ))
+                        ) : (
+                          <div className="p-3 rounded-xl bg-[#FEF3F2] border border-[#FDA29B] text-[11px] font-bold text-[#800A1D]">
+                            لا توجد قائمة سارية اليوم ❌
+                          </div>
+                        )}
+
+                        {/* Upcoming Lists (Included ✅) */}
+                        {(result.upcomingMatches || []).map((u) => (
+                          <div
+                            key={u.listId}
+                            className="p-3 rounded-xl bg-[#EFF6FF] border border-[#BFDBFE] space-y-1"
+                          >
+                            <div className="flex items-center justify-between gap-2 flex-wrap">
+                              <span className="inline-flex items-center gap-1 text-[11px] font-black text-blue-900">
+                                <CheckCircle2 className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                                <span>القائمة القادمة: مضاف ✅</span>
+                              </span>
+                              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-white text-blue-700 border border-blue-200">
+                                {getPeriodTypeLabelAr(u.periodType)} • قادمة
+                              </span>
+                            </div>
+                            <div className="text-xs font-black text-[#002B49]">{u.listTitle}</div>
+                            <div className="text-[11px] text-slate-600 flex flex-col gap-0.5">
+                              {isValidISODateString(u.startDate) && (
+                                <span className="text-blue-800 font-bold">
+                                  يُسمح بالسفر اعتباراً من: {formatISODateAr(u.startDate)}
+                                  {isValidISODateString(u.endDate) ? ` حتى ${formatISODateAr(u.endDate)}` : ''}
+                                </span>
+                              )}
+                              <span>
+                                تاريخ الاعتماد: <strong className="font-mono text-blue-900">{formatArabicDateTime(u.approvedAt)}</strong>
+                              </span>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      /* Standard Single List Approval Date Footer */
+                      <div className="text-xs font-medium text-slate-600 flex flex-col items-center justify-center gap-1">
+                        <span className="flex items-center gap-1">
+                          <Calendar className="w-3.5 h-3.5 text-slate-400" />
+                          <span>تاريخ اعتماد القائمة الحالية:</span>
+                        </span>
+                        <span className="font-bold text-[#002B49] text-xs font-mono dir-ltr">
+                          {checkedAtFormatted}
+                        </span>
+                      </div>
+                    )}
 
                     {/* Action to check another */}
                     <div className="mt-5 pt-4 border-t border-[#FECDCA]">

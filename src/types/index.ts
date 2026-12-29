@@ -1,5 +1,9 @@
 export type ListStatus = 'uploaded' | 'validated' | 'approved' | 'active' | 'archived';
 
+export type ListPeriodType = 'monthly' | 'multi_month' | 'annual';
+
+export type ListValidityState = 'active' | 'upcoming' | 'expired' | 'archived' | 'draft';
+
 export type AdminRole = 'super_admin' | 'admin' | 'viewer';
 
 export interface AdminPermissions {
@@ -19,6 +23,9 @@ export interface EmployeeList {
   title: string;
   totalRecords: number;
   status: ListStatus;
+  startDate?: string; // Inclusive YYYY-MM-DD (Asia/Riyadh)
+  endDate?: string; // Inclusive YYYY-MM-DD (Asia/Riyadh)
+  periodType?: ListPeriodType; // 'monthly' | 'multi_month' | 'annual'
   uploadedBy: string;
   uploadedAt: string;
   approvedBy?: string;
@@ -37,9 +44,33 @@ export interface EmployeeRecord {
   createdAt: string;
 }
 
+export interface VerificationListMatch {
+  listId: string;
+  listTitle: string;
+  listVersion: number;
+  periodType?: ListPeriodType;
+  startDate?: string;
+  endDate?: string;
+  periodLabel: string;
+  approvedAt: string;
+  validityState: 'active' | 'upcoming';
+  included: boolean;
+  employeeName?: string;
+  allowedRoute?: string;
+  department?: string;
+}
+
+export type VerificationStatusCode =
+  | 'AUTHORIZED_CURRENT'
+  | 'AUTHORIZED_CURRENT_AND_UPCOMING'
+  | 'UPCOMING_ONLY'
+  | 'NOT_AUTHORIZED';
+
 export interface VerificationResult {
   authorized: boolean;
+  statusCode?: VerificationStatusCode;
   message: string;
+  denialReason?: string;
   lastUpdated: string;
   listTitle: string;
   listVersion: number;
@@ -49,6 +80,11 @@ export interface VerificationResult {
   department?: string;
   checkedAt?: string;
   logId?: string;
+  hasOverlapBanner?: boolean;
+  currentMatches?: VerificationListMatch[];
+  upcomingMatches?: VerificationListMatch[];
+  currentListsEvaluated?: VerificationListMatch[];
+  upcomingListsEvaluated?: VerificationListMatch[];
 }
 
 export interface VerificationLog {
