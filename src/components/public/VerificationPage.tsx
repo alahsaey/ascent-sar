@@ -1,10 +1,10 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
+import { motion, AnimatePresence } from 'motion/react';
 import {
   ShieldCheck,
   CheckCircle2,
   XCircle,
   Search,
-  Lock,
   Calendar,
   AlertTriangle,
   RotateCcw,
@@ -44,6 +44,12 @@ interface VerificationPageProps {
   onGoToDashboard: () => void;
 }
 
+// إعدادات إظهار أيقونة الدخول الإداري المخفية عند النقر المتكرر على شعار سار (SAR)
+// يمكن تعديل هذه القيم مباشرة للتحكم في عدد النقرات أو مدة الإخفاء التلقائي
+const ADMIN_TRIGGER_CLICKS = 3; // عدد النقرات المتتالية المطلوبة لإظهار الأيقونة
+const ADMIN_TRIGGER_WINDOW_MS = 2000; // المدة القصوى لإكمال النقرات (بالملي ثانية = ثانيتان)
+const ADMIN_TRIGGER_HIDE_AFTER_MS = 10000; // مدة الإخفاء التلقائي بعد الظهور (بالملي ثانية = 10 ثوانٍ)
+
 export const VerificationPage: React.FC<VerificationPageProps> = ({
   onOpenAdminLogin,
   isAdminLoggedIn,
@@ -70,6 +76,11 @@ export const VerificationPage: React.FC<VerificationPageProps> = ({
     tripNumber: string;
     confirmedAtFormatted: string;
   } | null>(null);
+
+  // Hidden Admin Shield Trigger State & Refs
+  const [showAdminShield, setShowAdminShield] = useState(false);
+  const logoClickTimestampsRef = useRef<number[]>([]);
+  const shieldHideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     // Live Clock Ticker
@@ -106,8 +117,48 @@ export const VerificationPage: React.FC<VerificationPageProps> = ({
       unsubLists();
       window.removeEventListener('sar-storage-changed', handleSync);
       window.removeEventListener('storage', handleSync);
+      if (shieldHideTimerRef.current) {
+        clearTimeout(shieldHideTimerRef.current);
+      }
     };
   }, []);
+
+  // دالة رصد النقر/اللمس المتكرر على شعار سار (SAR) لإظهار أيقونة الدرع المخفية
+  const handleSecretLogoClick = () => {
+    const now = Date.now();
+    const recentClicks = logoClickTimestampsRef.current.filter(
+      (timestamp) => now - timestamp <= ADMIN_TRIGGER_WINDOW_MS
+    );
+    recentClicks.push(now);
+
+    if (recentClicks.length >= ADMIN_TRIGGER_CLICKS) {
+      logoClickTimestampsRef.current = [];
+      setShowAdminShield(true);
+
+      if (shieldHideTimerRef.current) {
+        clearTimeout(shieldHideTimerRef.current);
+      }
+      shieldHideTimerRef.current = setTimeout(() => {
+        setShowAdminShield(false);
+        shieldHideTimerRef.current = null;
+      }, ADMIN_TRIGGER_HIDE_AFTER_MS);
+    } else {
+      logoClickTimestampsRef.current = recentClicks;
+    }
+  };
+
+  const handleAdminShieldClick = () => {
+    if (shieldHideTimerRef.current) {
+      clearTimeout(shieldHideTimerRef.current);
+      shieldHideTimerRef.current = null;
+    }
+    setShowAdminShield(false);
+    if (isAdminLoggedIn) {
+      onGoToDashboard();
+    } else {
+      onOpenAdminLogin();
+    }
+  };
 
   const resetBoardingForm = () => {
     setNationalId('');
@@ -235,7 +286,12 @@ export const VerificationPage: React.FC<VerificationPageProps> = ({
         <div className="max-w-4xl mx-auto px-4 sm:px-6 h-16 sm:h-18 flex items-center justify-between">
           <div className="flex items-center gap-3 sm:gap-4">
             {/* Official SAR Logo Lockup */}
-            <SarLogo variant="horizontal" theme="white" size="sm" />
+            <div
+              onClick={handleSecretLogoClick}
+              className="cursor-default select-none touch-manipulation"
+            >
+              <SarLogo variant="horizontal" theme="white" size="sm" />
+            </div>
             
             <div className="hidden sm:block h-6 w-px bg-white/20" />
 
@@ -249,27 +305,25 @@ export const VerificationPage: React.FC<VerificationPageProps> = ({
             </div>
           </div>
 
-          <div>
-            {isAdminLoggedIn ? (
-              <button
-                id="btn-goto-dashboard"
-                onClick={onGoToDashboard}
-                className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-[#008269] text-white text-xs sm:text-sm font-bold hover:bg-[#006B56] active:scale-[0.99] transition-all shadow-xs cursor-pointer border border-[#00A383]/30"
-              >
-                <ShieldCheck className="w-4 h-4 text-[#C3EFE5]" />
-                <span>لوحة التحكم</span>
-              </button>
-            ) : (
-              <button
-                id="btn-admin-login"
-                onClick={onOpenAdminLogin}
-                className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-medium border border-white/20 transition-colors cursor-pointer"
-                title="تسجيل دخول مسؤولي النظام"
-              >
-                <Lock className="w-3.5 h-3.5 text-[#D0A85C]" />
-                <span>دخول الإدارة</span>
-              </button>
-            )}
+          <div className="min-w-[36px] min-h-[36px] flex items-center justify-end">
+            <AnimatePresence>
+              {showAdminShield && (
+                <motion.button
+                  key="hidden-admin-shield"
+                  id="btn-admin-shield"
+                  type="button"
+                  onClick={handleAdminShieldClick}
+                  aria-label="الإدارة"
+                  initial={{ opacity: 0, scale: 0.9 }}
+                  animate={{ opacity: 1, scale: 1 }}
+                  exit={{ opacity: 0, scale: 0.9 }}
+                  transition={{ duration: 0.3, ease: 'easeOut' }}
+                  className="w-9 h-9 rounded-xl bg-white/10 hover:bg-white/20 active:scale-95 text-[#D0A85C] border border-white/20 flex items-center justify-center transition-colors shadow-xs cursor-pointer"
+                >
+                  <ShieldCheck className="w-5 h-5" />
+                </motion.button>
+              )}
+            </AnimatePresence>
           </div>
         </div>
       </header>
@@ -285,7 +339,10 @@ export const VerificationPage: React.FC<VerificationPageProps> = ({
 
             {/* Logo Emblem & Heading */}
             <div className="text-center mb-4 sm:mb-5 pt-1">
-              <div className="inline-flex items-center justify-center mb-3.5">
+              <div
+                onClick={handleSecretLogoClick}
+                className="inline-flex items-center justify-center mb-3.5 cursor-default select-none touch-manipulation"
+              >
                 <SarLogo variant="horizontal" theme="dark" size="lg" />
               </div>
               <h2 className="text-xl sm:text-2xl font-black text-[#002B49] mb-1.5 tracking-tight">
